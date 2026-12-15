@@ -1850,6 +1850,11 @@ class _AddRoutingRuleDialogState extends State<_AddRoutingRuleDialog> {
           '443 или 8000-8100',
           'Порт применяется к любому адресу, для TCP и UDP.',
         ),
+      RoutingTargetType.process when Platform.isAndroid => (
+          'Имя пакета',
+          'com.android.chrome',
+          'Укажите точное имя пакета установленного приложения. Правила применяются в режиме TUN.',
+        ),
       RoutingTargetType.process => (
           'Имя процесса',
           'chrome или Telegram',
@@ -2106,12 +2111,18 @@ class _EditStructuredRuleDialogState extends State<_EditStructuredRuleDialog> {
                   controller: _processes,
                   minLines: 1,
                   maxLines: 4,
-                  decoration: const InputDecoration(
-                    labelText: 'Процессы',
-                    hintText: 'chrome, Telegram',
-                    helperText:
-                        'Windows/Linux: точные имена; .exe можно не указывать.',
-                  )),
+                  decoration: Platform.isAndroid
+                      ? const InputDecoration(
+                          labelText: 'Имена пакетов',
+                          hintText: 'com.android.chrome',
+                          helperText: 'Для приложений на этом устройстве.',
+                        )
+                      : const InputDecoration(
+                          labelText: 'Процессы',
+                          hintText: 'chrome, Telegram',
+                          helperText:
+                              'Windows/Linux: точные имена. .exe можно не указывать.',
+                        )),
               if (_error != null)
                 Padding(
                     padding: const EdgeInsets.only(top: 8),

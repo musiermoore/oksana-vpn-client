@@ -1,6 +1,6 @@
 # Oksana VPN Desktop
 
-Flutter desktop client. The macOS ARM64 and Windows x64 VPN runtimes are implemented. The Vue application in `../oksana-vpn-ui` remains the Web and Telegram Mini App; this project uses it as a design and API reference.
+Flutter client for macOS ARM64, Windows x64, and Android. The Vue application in `../oksana-vpn-ui` remains the design and API reference for the Web and Telegram Mini App.
 
 ## Current scope
 
@@ -8,6 +8,7 @@ Flutter desktop client. The macOS ARM64 and Windows x64 VPN runtimes are impleme
 - Server/profile selection and VPN controls.
 - Local Xray SOCKS/HTTP proxy mode. It exposes the profile's local proxy endpoints and does not change system-wide proxy settings.
 - TUN mode through Xray's native macOS `utun` inbound and Windows Wintun adapter.
+- Android TUN through `VpnService` with bundled Xray and a foreground notification.
 - Xray routing templates with domain, IP, port, and process rules. Process rules are serialized for Xray on Windows/Linux; the current macOS client reports them as unsupported.
 
 ## Run locally
@@ -44,6 +45,23 @@ The script finds Flutter on `PATH`, through `FLUTTER_ROOT`, or in a sibling `../
 If Flutter reports that building with plugins requires symlink support, open Developer settings with `start ms-settings:developers`, turn on **Developer Mode**, and rerun the command. The package version notices from `flutter pub get` are informational; the project dependencies were resolved successfully.
 
 If CMake reports that the Visual Studio generator differs from the one used previously, run `flutter clean` once to clear generated build files, then rerun the Windows debug command.
+
+## Build and run on Android
+
+Use Flutter 3.50.0, Android SDK Platforms 35 and 36, NDK 28.2.13676358, CMake 3.22.1, and a JDK supported by Gradle 9.5 (for example Android Studio's JDK 25). The app supports Android 8.0 and newer. From the repository root, run the following commands.
+
+```sh
+flutter pub get
+flutter build apk --debug
+```
+
+Install `build/app/outputs/flutter-apk/app-debug.apk` on a phone, or use `flutter run -d <android-device>`. The Android workflow also builds a debug APK on demand in GitHub Actions. For signed distribution, configure your Android release signing key separately.
+
+The Android build downloads the pinned XTLS libXray archive and the GeoIP/GeoSite databases, verifies both archives against their published SHA-256 values, and packages them in the APK. The regular Flutter flows include sign-in with Telegram, subscription loading and imports, favorites, server checks, theme settings and routing-template import.
+
+Android prompts for VPN permission on the first TUN connection. The foreground notification offers a disconnect action. Proxy mode exposes the profile's SOCKS/HTTP ports on device loopback and leaves system routing alone. In TUN mode, the active routing template or global DNS setting configures Xray's DNS resolver. Without either, the app uses the profile's DNS or an encrypted fallback.
+
+Use installed Android package names such as `com.android.chrome` in application-routing rules. Android handles allow-only and exclude lists directly. Templates that combine app rules with other conditions or actions use UID matching on Android 11 and newer. Bundled Xray has a known limitation with FakeDNS in those mixed templates. See [Xray's Android process matching issue](https://github.com/XTLS/Xray-core/issues/7617).
 
 ## Build a Windows release bundle
 

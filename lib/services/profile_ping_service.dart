@@ -53,14 +53,17 @@ class ProfilePingService {
     final endpoint = profile.endpoint;
     if (endpoint == null) return -1;
 
+    if (endpoint.key.startsWith('-')) return -1;
     final arguments = Platform.isWindows
         ? ['-n', '1', '-w', '3000', endpoint.key]
         : Platform.isMacOS
             ? ['-n', '-c', '1', '-W', '3000', endpoint.key]
             : ['-n', '-c', '1', '-W', '3', endpoint.key];
     try {
-      final result = await Process.run('ping', arguments)
-          .timeout(const Duration(seconds: 5));
+      final result = await Process.run(
+        Platform.isAndroid ? '/system/bin/ping' : 'ping',
+        arguments,
+      ).timeout(const Duration(seconds: 5));
       if (result.exitCode != 0) return -1;
       final output = '${result.stdout}\n${result.stderr}';
       final match = RegExp(

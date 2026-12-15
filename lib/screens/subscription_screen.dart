@@ -60,7 +60,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           try {
             await _authStore.clear();
           } catch (_) {
-            // Keep the expired token if Keychain is temporarily unavailable.
+            // Secure storage may be temporarily unavailable.
           }
         }
         setState(() {
@@ -75,7 +75,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           _restoring = false;
           _loading = false;
           _error =
-              'Сессия не восстановлена. Проверьте доступ к Keychain и повторите попытку.';
+              'Сессия не восстановлена. Проверьте доступ к защищённому хранилищу и повторите попытку.';
         });
       }
     }

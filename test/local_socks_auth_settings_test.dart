@@ -7,7 +7,7 @@ void main() {
     final settings = LocalSocksAuthSettings.createSecureDefault();
 
     expect(settings.enabled, isTrue);
-    expect(settings.username, 'oksana');
+    expect(settings.username, matches(r'^oksana_[a-zA-Z2-9]{16}$'));
     expect(settings.password, hasLength(24));
     expect(settings.validationError, isNull);
   });
