@@ -11,6 +11,9 @@ dependencies:
   flutter:
     sdk: flutter
   characters: ^1.4.1
+  crypto: ^3.0.7
+  file_selector: ^1.1.0
+  zxing2: ^0.2.4
   flutter_secure_storage: ^11.2.0
 
 dev_dependencies:
