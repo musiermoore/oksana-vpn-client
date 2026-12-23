@@ -36,6 +36,8 @@ bool FlutterWindow::OnCreate() {
       protocol_registered_);
   windows_vpn_channel_ =
       std::make_unique<WindowsVpnChannel>(flutter_controller_->engine());
+  quick_actions_channel_ = std::make_unique<QuickActionsChannel>(
+      flutter_controller_->engine(), GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -51,6 +53,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  quick_actions_channel_.reset();
   deep_link_channel_.reset();
   windows_vpn_channel_.reset();
   if (flutter_controller_) {
@@ -64,6 +67,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (quick_actions_channel_) {
+    if (const auto result = quick_actions_channel_->HandleMessage(message, wparam, lparam)) {
+      return *result;
+    }
+  }
   if (message == WM_SETTINGCHANGE && windows_vpn_channel_) {
     windows_vpn_channel_->NotifySystemThemeChanged();
   }
