@@ -259,7 +259,7 @@ jobs:
           if (($env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256 -split ',') -notcontains $hash) { throw 'Installer signer does not match the client pin.' }
           $expectedVersion = "$env:EXPECTED_VERSION+$env:EXPECTED_BUILD"
           $info = (Get-Item -LiteralPath $installer).VersionInfo
-          if ($info.ProductName -cne 'Oksana VPN Client Setup' -or $info.FileDescription -cne 'Oksana VPN Client x64 Installer' -or $info.OriginalFilename -cne 'oksana-vpn-windows-x64-setup.exe' -or $info.ProductVersion -cne $expectedVersion) { throw 'Installer product/version metadata failed verification.' }
+          if (([string]$info.ProductName).TrimEnd([char]32) -cne 'Oksana VPN Client Setup' -or ([string]$info.FileDescription).TrimEnd([char]32) -cne 'Oksana VPN Client x64 Installer' -or ([string]$info.OriginalFilename).TrimEnd([char]32) -cne 'oksana-vpn-windows-x64-setup.exe' -or ([string]$info.ProductVersion).TrimEnd([char]32) -cne $expectedVersion) { throw 'Installer product/version metadata failed verification.' }
           New-Item -ItemType Directory -Force build/update-distribution | Out-Null
           Copy-Item $installer build/update-distribution/oksana-vpn-windows-x64-setup.exe
       - uses: actions/upload-artifact@v4

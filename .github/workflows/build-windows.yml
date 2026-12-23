@@ -61,7 +61,7 @@ jobs:
           $info = (Get-Item -LiteralPath $setup).VersionInfo
           Write-Host ('Expected installer version: ' + $expected)
           $info | Select-Object ProductName,FileDescription,OriginalFilename,ProductVersion,FileVersion | Format-List | Out-String | Write-Host
-          if ($info.ProductName -cne 'Oksana VPN Client Setup' -or $info.FileDescription -cne 'Oksana VPN Client x64 Installer' -or $info.OriginalFilename -cne 'oksana-vpn-windows-x64-setup.exe' -or $info.ProductVersion -cne $expected) { throw 'Preview installer identity/version mismatch.' }
+          if (([string]$info.ProductName).TrimEnd([char]32) -cne 'Oksana VPN Client Setup' -or ([string]$info.FileDescription).TrimEnd([char]32) -cne 'Oksana VPN Client x64 Installer' -or ([string]$info.OriginalFilename).TrimEnd([char]32) -cne 'oksana-vpn-windows-x64-setup.exe' -or ([string]$info.ProductVersion).TrimEnd([char]32) -cne $expected) { throw 'Preview installer identity/version mismatch.' }
           # Ephemeral CI-only smoke: install files, never run the app/VPN, uninstall.
           $smoke = Join-Path $env:RUNNER_TEMP 'oksana-preview-smoke'
           $proc = Start-Process -FilePath $setup -ArgumentList @('/SP-', '/VERYSILENT', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/NOICONS', ('/DIR="' + $smoke + '"')) -Wait -PassThru
@@ -72,7 +72,7 @@ jobs:
             }
             $appInfo = (Get-Item -LiteralPath (Join-Path $smoke 'oksana_vpn_desktop.exe')).VersionInfo
             $appInfo | Select-Object ProductName,OriginalFilename,ProductVersion,FileVersion | Format-List | Out-String | Write-Host
-            if ($appInfo.ProductVersion -cne $expected) { throw 'Installed app version mismatch.' }
+            if (([string]$appInfo.ProductVersion).TrimEnd([char]32) -cne $expected) { throw 'Installed app version mismatch.' }
           } finally {
             $uninstaller = Join-Path $smoke 'unins000.exe'
             if (Test-Path -LiteralPath $uninstaller) {

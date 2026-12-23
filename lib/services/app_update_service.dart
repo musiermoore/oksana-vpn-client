@@ -265,6 +265,11 @@ Set<String> windowsSignerPins(String configured) {
   return configured.toLowerCase().split(',').toSet();
 }
 
+// Inno Setup pads signed version-resource strings with ordinary spaces.
+// Do not remove leading spaces, control characters, or Unicode whitespace.
+String? _windowsVersionResource(Object? value) =>
+    value is String ? value.replaceFirst(RegExp(r' +$'), '') : null;
+
 bool matchesWindowsUpdateInstaller(Object? metadata, AppUpdateRelease release,
     AppUpdateTarget target, String expectedSigner) {
   if (metadata is! Map ||
@@ -280,10 +285,14 @@ bool matchesWindowsUpdateInstaller(Object? metadata, AppUpdateRelease release,
   final signerDigest = metadata['signerSha256'];
   return signerDigest is String &&
       windowsSignerPins(expectedSigner).contains(signerDigest.toLowerCase()) &&
-      metadata['productName'] == windowsUpdateProductName &&
-      metadata['fileDescription'] == windowsUpdateFileDescription &&
-      metadata['originalFilename'] == windowsUpdateOriginalFilename &&
-      metadata['productVersion'] == release.version.toString();
+      _windowsVersionResource(metadata['productName']) ==
+          windowsUpdateProductName &&
+      _windowsVersionResource(metadata['fileDescription']) ==
+          windowsUpdateFileDescription &&
+      _windowsVersionResource(metadata['originalFilename']) ==
+          windowsUpdateOriginalFilename &&
+      _windowsVersionResource(metadata['productVersion']) ==
+          release.version.toString();
 }
 
 class AppUpdateService {

@@ -147,7 +147,7 @@ try {
   $pin = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($sig.SignerCertificate.RawData)).Replace('-', '')
   if (($env:OKSANA_UPGRADE_PINS -split ',') -notcontains $pin) { throw 'Unexpected update signer.' }
   $info = (Get-Item -LiteralPath $installer).VersionInfo
-  if ($info.ProductName -cne 'Oksana VPN Client Setup' -or $info.FileDescription -cne 'Oksana VPN Client x64 Installer' -or $info.OriginalFilename -cne 'oksana-vpn-windows-x64-setup.exe' -or $info.ProductVersion -cne $expectedVersion) { throw 'Installer identity/version changed.' }
+  if (([string]$info.ProductName).TrimEnd([char]32) -cne 'Oksana VPN Client Setup' -or ([string]$info.FileDescription).TrimEnd([char]32) -cne 'Oksana VPN Client x64 Installer' -or ([string]$info.OriginalFilename).TrimEnd([char]32) -cne 'oksana-vpn-windows-x64-setup.exe' -or ([string]$info.ProductVersion).TrimEnd([char]32) -cne $expectedVersion) { throw 'Installer identity/version changed.' }
   $verified = $true
   if (Test-Path -LiteralPath $cancel) { exit 1 }
   $started = $true
@@ -159,7 +159,7 @@ try {
   if ($process.ExitCode -ne 0) { throw "Installer exit code: $($process.ExitCode)." }
   Confirm-Registration
   $appInfo = (Get-Item -LiteralPath $app).VersionInfo
-  if ($appInfo.ProductName -cne 'Oksana VPN' -or $appInfo.OriginalFilename -cne 'oksana_vpn_desktop.exe' -or $appInfo.ProductVersion -cne $expectedVersion) {
+  if (([string]$appInfo.ProductName).TrimEnd([char]32) -cne 'Oksana VPN' -or ([string]$appInfo.OriginalFilename).TrimEnd([char]32) -cne 'oksana_vpn_desktop.exe' -or ([string]$appInfo.ProductVersion).TrimEnd([char]32) -cne $expectedVersion) {
     throw 'The installed application version could not be verified.'
   }
   Start-Process -FilePath $app -WorkingDirectory (Split-Path -Parent $app)

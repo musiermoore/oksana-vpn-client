@@ -222,7 +222,22 @@ void main() {
     };
     expect(
         matchesWindowsUpdateInstaller(metadata, release, windows, pin), isTrue);
+    final padded = <String, Object>{
+      ...metadata,
+      for (final field in [
+        'productName',
+        'fileDescription',
+        'originalFilename',
+        'productVersion'
+      ])
+        field: '${metadata[field]}   ',
+    };
+    expect(
+        matchesWindowsUpdateInstaller(padded, release, windows, pin), isTrue);
     for (final modification in <Map<String, Object>>[
+      {'productName': ' Oksana VPN Client Setup'},
+      {'productVersion': '1.0.1+8\t'},
+      {'productVersion': '1.0.1+8\u00a0'},
       {'signerSha256': List.filled(64, 'b').join()},
       {'productName': 'Unrelated same-publisher installer'},
       {'fileDescription': 'Oksana VPN Client ARM Installer'},
