@@ -6,11 +6,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_theme.dart';
+import 'widgets/app_update_checker.dart';
+import 'services/subscription_fallback.dart';
+import 'services/subscription_profile_cache.dart';
 import 'models/subscription_metadata.dart';
 import 'models/subscription_profile.dart';
 import 'screens/subscription_screen.dart';
 import 'screens/vpn_home_screen.dart';
 import 'services/app_settings_store.dart';
+import 'services/app_update_service.dart';
 import 'services/auth_api.dart';
 import 'services/auth_store.dart';
 import 'services/subscription_api.dart';
@@ -43,6 +47,8 @@ class _OksanaVpnAppState extends State<OksanaVpnApp> {
   @override
   void initState() {
     super.initState();
+    // Login has no live runtime status; never install while state is unknown.
+    AppUpdateService.instance.installAllowed = () => false;
     _deepLinkChannel.setMethodCallHandler(_handleNativeCall);
     if (Platform.isWindows) {
       _windowsSystemBrightness =
@@ -171,7 +177,10 @@ class _OksanaVpnAppState extends State<OksanaVpnApp> {
       var primaryMetadata = const SubscriptionMetadata();
       String? primarySubscriptionError;
       try {
-        final loaded = await api.fetchProfiles(profile.uuid);
+        final loaded =
+            (await SubscriptionFallbackLoader(api).main(profile.uuid)).result;
+        await SubscriptionProfileCache()
+            .save(SubscriptionProfileCache.mainKey(token), loaded);
         profiles = loaded.profiles;
         primaryMetadata = loaded.metadata;
       } on SubscriptionApiException catch (error) {
@@ -226,34 +235,39 @@ class _OksanaVpnAppState extends State<OksanaVpnApp> {
         themeMode: _themeMode,
         onThemeModeChanged: _setThemeMode,
       ),
-      builder: (context, child) => Stack(
-        children: [
-          if (child != null) child,
-          if (_authenticating)
-            Positioned.fill(
-              child: ColoredBox(
-                color:
-                    Theme.of(context).colorScheme.scrim.withValues(alpha: 0.35),
-                child: Center(
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const CircularProgressIndicator(),
-                          const SizedBox(height: 16),
-                          Text('Завершаем вход через Telegram…',
-                              style: Theme.of(context).textTheme.bodyMedium),
-                        ],
+      builder: (context, child) => AppUpdateChecker(
+          navigatorKey: _navigatorKey,
+          child: Stack(
+            children: [
+              if (child != null) child,
+              if (_authenticating)
+                Positioned.fill(
+                  child: ColoredBox(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .scrim
+                        .withValues(alpha: 0.35),
+                    child: Center(
+                      child: Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const CircularProgressIndicator(),
+                              const SizedBox(height: 16),
+                              Text('Завершаем вход через Telegram…',
+                                  style:
+                                      Theme.of(context).textTheme.bodyMedium),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ),
-        ],
-      ),
+            ],
+          )),
     );
   }
 }

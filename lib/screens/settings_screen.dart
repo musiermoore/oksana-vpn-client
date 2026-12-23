@@ -5,15 +5,18 @@ import 'package:flutter/services.dart';
 
 import '../app_theme.dart';
 import '../models/local_socks_auth_settings.dart';
+import '../models/connection_policy.dart';
 import '../models/profile_ping_target.dart';
 import '../models/vpn_routing_settings.dart';
 import '../vpn/vpn_runtime.dart';
 import '../widgets/settings_action_card.dart';
+import '../widgets/app_update_checker.dart';
 import '../widgets/settings_subpage_app_bar.dart';
 import 'application_routing_screen.dart';
 import 'appearance_settings_screen.dart';
 import 'routing_settings_screen.dart';
 import 'ping_settings_screen.dart';
+import 'kill_switch_settings_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
@@ -35,6 +38,8 @@ class SettingsScreen extends StatefulWidget {
     required this.currentLocalSocksAuthSettings,
     required this.onLocalSocksAuthSettingsChanged,
     this.onManageSubscriptions,
+    this.connectionPolicy = const ConnectionPolicy(),
+    this.onConnectionPolicyChanged,
     this.httpPingTarget = defaultHttpPingTarget,
     this.onHttpPingTargetChanged,
   });
@@ -57,6 +62,8 @@ class SettingsScreen extends StatefulWidget {
   final Future<void> Function(LocalSocksAuthSettings)
       onLocalSocksAuthSettingsChanged;
   final VoidCallback? onManageSubscriptions;
+  final ConnectionPolicy connectionPolicy;
+  final Future<void> Function(ConnectionPolicy)? onConnectionPolicyChanged;
   final String httpPingTarget;
   final Future<void> Function(String)? onHttpPingTargetChanged;
 
@@ -81,6 +88,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       widget.localSocksAuthSettings;
   late LocalSocksAuthSettings _savedLocalSocksAuthSettings =
       widget.localSocksAuthSettings;
+  late ConnectionPolicy _connectionPolicy = widget.connectionPolicy;
+  bool _savingConnectionPolicy = false;
   late String _httpPingTarget = widget.httpPingTarget;
   bool _showSocksPassword = false;
   bool _applying = false;
@@ -175,6 +184,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _routingSettings = settings);
     await _applyChanges(() => widget.onRoutingSettingsChanged(settings));
   }
+
+  Future<void> _setConnectionPolicy(ConnectionPolicy value) async {
+    final callback = widget.onConnectionPolicyChanged;
+    if (callback == null || _savingConnectionPolicy) return;
+    setState(() => _savingConnectionPolicy = true);
+    try {
+      await callback(value);
+      if (mounted) setState(() => _connectionPolicy = value);
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Не удалось сохранить настройку.')));
+    } finally {
+      if (mounted) setState(() => _savingConnectionPolicy = false);
+    }
+  }
+
+  Widget _policyOption(
+          {required String title,
+          required String subtitle,
+          required bool value,
+          required ConnectionPolicy Function(bool) change}) =>
+      SettingsActionCard(
+        enabled: widget.onConnectionPolicyChanged != null &&
+            !_savingConnectionPolicy,
+        child: SwitchListTile.adaptive(
+            title: Text(title),
+            subtitle: Text(subtitle),
+            value: value,
+            onChanged: widget.onConnectionPolicyChanged == null ||
+                    _savingConnectionPolicy
+                ? null
+                : (enabled) => _setConnectionPolicy(change(enabled))),
+      );
 
   Future<void> _openPingSettings() async {
     final callback = widget.onHttpPingTargetChanged;
@@ -466,6 +509,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ],
                   const SizedBox(height: 24),
+                  Text('Подключение',
+                      style: theme.textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  _policyOption(
+                      title: 'Самый быстрый сервер',
+                      subtitle:
+                          'При нажатии кнопки подключения проверять до 16 конфигураций выбранной подписки через HTTP.',
+                      value: _connectionPolicy.fastest,
+                      change: (v) => _connectionPolicy.copyWith(fastest: v)),
+                  _policyOption(
+                      title: 'Автопереподключение',
+                      subtitle:
+                          'Восстанавливать потерянное соединение с ограничением попыток; периодически проверять текущий HTTP-адрес. Не запускается после ручного отключения.',
+                      value: _connectionPolicy.reconnect,
+                      change: (v) => _connectionPolicy.copyWith(reconnect: v)),
+                  _policyOption(
+                      title: 'Резервный сервер',
+                      subtitle:
+                          'При сбое искать работающую конфигурацию только в выбранной подписке.',
+                      value: _connectionPolicy.failover,
+                      change: (v) => _connectionPolicy.copyWith(failover: v)),
+                  SettingsActionCard(
+                      child: ListTile(
+                    title: const Text('Kill Switch'),
+                    subtitle:
+                        const Text('Системная блокировка соединений без VPN'),
+                    leading: Icon(Icons.shield_outlined, color: colors.primary),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                            builder: (_) => const KillSwitchSettingsScreen())),
+                  )),
+                  const SizedBox(height: 24),
                   Text('Ping',
                       style: theme.textTheme.titleMedium
                           ?.copyWith(fontWeight: FontWeight.w700)),
@@ -528,6 +605,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                   ),
+                  const SettingsActionCard(child: AppUpdateSettingsTile()),
                   SettingsActionCard(
                     child: ListTile(
                       leading: Icon(Icons.code_rounded, color: colors.primary),

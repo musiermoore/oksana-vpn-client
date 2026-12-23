@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <flutter/standard_method_codec.h>
 
 #include <array>
@@ -58,6 +59,25 @@ bool EnsureHelperStarted(std::string* error) {
   }
   if (info.hProcess) CloseHandle(info.hProcess);
   return true;
+}
+
+// A missing pipe alone is ambiguous: an elevated helper might be serving
+// another request. Only report disconnected when process enumeration succeeds
+// and confirms there is no companion anywhere in the system.
+bool ConfirmHelperAbsent() {
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot == INVALID_HANDLE_VALUE) return false;
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  if (!Process32FirstW(snapshot, &entry)) { CloseHandle(snapshot); return false; }
+  do {
+    if (_wcsicmp(entry.szExeFile, L"oksana_vpn_privileged_helper.exe") == 0) {
+      CloseHandle(snapshot); return false;
+    }
+  } while (Process32NextW(snapshot, &entry));
+  const bool complete = GetLastError() == ERROR_NO_MORE_FILES;
+  CloseHandle(snapshot);
+  return complete;
 }
 
 HANDLE ConnectToHelper(int attempts) {
@@ -194,6 +214,13 @@ void WindowsVpnChannel::HandleMethodCall(
     pipe = ConnectToHelper(100);
   }
   if (pipe == INVALID_HANDLE_VALUE) {
+    if (command == "status" && ConfirmHelperAbsent()) {
+      flutter::EncodableMap response;
+      response[flutter::EncodableValue("ok")] = flutter::EncodableValue(true);
+      response[flutter::EncodableValue("state")] = flutter::EncodableValue("disconnected");
+      result->Success(flutter::EncodableValue(response));
+      return;
+    }
     result->Error("start_failed", "The Windows VPN service did not respond.");
     return;
   }

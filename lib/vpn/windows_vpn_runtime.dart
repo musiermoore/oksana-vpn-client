@@ -51,8 +51,16 @@ class WindowsVpnRuntime
   bool get supportsAppExclusions => false;
 
   @override
-  Future<int> probeConnectivity(SubscriptionProfile profile, Uri testUri) =>
-      _proxy.probeConnectivity(profile, testUri);
+  Future<int> probeConnectivity(
+      SubscriptionProfile profile, Uri testUri) async {
+    // Probes must not mutate or stop the user's active proxy instance.
+    final probeRuntime = WindowsProxyRuntime();
+    try {
+      return await probeRuntime.probeConnectivity(profile, testUri);
+    } finally {
+      probeRuntime.dispose();
+    }
+  }
 
   @override
   Future<void> connect(

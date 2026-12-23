@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/local_socks_auth_settings.dart';
+import '../models/connection_policy.dart';
 import '../models/profile_ping_mode.dart';
 import '../models/profile_ping_target.dart';
 import '../models/vpn_routing_settings.dart';
@@ -16,6 +17,13 @@ class AppSettingsStore {
   static const _globalDnsSettingsKey = 'global_dns_settings';
   static const _localSocksAuthSettingsKey = 'local_socks_auth_settings';
   static const _profilePingModeKey = 'profile_ping_mode';
+  static const _connectionPolicyKey = 'connection_policy';
+  Future<ConnectionPolicy> readConnectionPolicy() async =>
+      ConnectionPolicy.decode(
+          await SecureAppStateStore.read(_connectionPolicyKey));
+  Future<void> saveConnectionPolicy(ConnectionPolicy value) =>
+      SecureAppStateStore.write(_connectionPolicyKey, value.encode());
+
   static const _httpPingTargetKey = 'http_ping_target';
 
   Future<String> readHttpPingTarget() async =>

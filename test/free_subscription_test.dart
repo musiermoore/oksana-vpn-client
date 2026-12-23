@@ -69,7 +69,8 @@ class FakeSubscriptionApi extends SubscriptionApi {
   Future<SubscriptionLoadResult> fetchExternalProfiles(String input) async {
     requested.add(input);
     if (input == freeSubscriptionUrl && freeOffline) {
-      throw const SubscriptionApiException('Сервис недоступен.');
+      throw const SubscriptionApiException('Сервис недоступен.',
+          retryable: true);
     }
     return loaded(input == freeSubscriptionUrl ? 'Имя от сервера' : input,
         interval: interval);

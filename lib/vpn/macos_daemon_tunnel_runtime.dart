@@ -433,8 +433,17 @@ end run
       if (_disposed) return;
       _applyStatus(response['state'] as String? ?? 'disconnected');
       if (_phase == VpnRuntimePhase.running) _startStatusPolling();
-    } on Object {
-      // The helper is installed only on the first TUN connection.
+    } on SocketException catch (error) {
+      // A genuinely uninstalled daemon is known disconnected. An installed
+      // but unreachable component is unknown, not safe to update blindly.
+      if (!_disposed &&
+          error.osError?.errorCode == 2 &&
+          !await File('/Library/Application Support/OksanaVPN/vpn-helper')
+              .exists()) {
+        _applyStatus('disconnected');
+      }
+    } catch (_) {
+      // Leave state unconfirmed when an installed service cannot be queried.
     }
   }
 
