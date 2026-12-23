@@ -23,7 +23,7 @@ class AppDelegate: FlutterAppDelegate {
         guard let rawURL = call.arguments as? String,
               let components = URLComponents(string: rawURL),
               components.scheme == "https",
-              components.host == "public.oksana1984.ru",
+              components.host == "oksana1984.ru",
               components.path == "/login",
               components.queryItems?.contains(where: {
                 $0.name == "desktop" && $0.value == "1"

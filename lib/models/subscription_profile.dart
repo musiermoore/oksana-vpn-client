@@ -148,6 +148,31 @@ class SubscriptionProfile {
     runtimeConfiguration.remove('sort');
     runtimeConfiguration.remove('order');
     runtimeConfiguration.remove('icon');
+    // Older PHP producers serialize empty strategy.settings as [] rather than
+    // {}. Xray leastPing expects an empty object (strategyEmptyConfig). Fix
+    // only this proven legacy form; other malformed settings remain errors.
+    final routing = runtimeConfiguration['routing'];
+    if (routing is Map && routing['balancers'] is List) {
+      var changed = false;
+      final balancers = (routing['balancers'] as List).map((balancer) {
+        if (balancer is! Map || balancer['strategy'] is! Map) return balancer;
+        final strategy = balancer['strategy'] as Map;
+        final settings = strategy['settings'];
+        if (strategy['type'] != 'leastPing' ||
+            settings is! List ||
+            settings.isNotEmpty) {
+          return balancer;
+        }
+        changed = true;
+        return {
+          ...balancer,
+          'strategy': {...strategy, 'settings': <String, dynamic>{}}
+        };
+      }).toList();
+      if (changed) {
+        runtimeConfiguration['routing'] = {...routing, 'balancers': balancers};
+      }
+    }
     return runtimeConfiguration;
   }
 }

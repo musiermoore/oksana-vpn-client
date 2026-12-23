@@ -60,11 +60,12 @@ class OksanaVpnService : VpnService() {
         internal fun protectProbeSocket(fd: Int): Boolean =
             socketProtector?.protectFd(fd.toLong()) ?: true
 
-        private fun publish(state: String, ports: List<Int> = emptyList(), error: String? = null) {
+        private fun publish(state: String, ports: List<Int> = emptyList(), error: String? = null, stage: String? = null) {
             snapshot = buildMap {
                 put("state", state)
                 put("ports", ports)
                 error?.let { put("error", it) }
+                stage?.let { put("stage", it) }
             }
             onStateChanged?.invoke(snapshot)
         }
@@ -152,7 +153,7 @@ class OksanaVpnService : VpnService() {
                     enterForeground(waiting.first)
                     worker.execute { startSession(waiting.first) }
                 } catch (_: RuntimeException) {
-                    finish("xray")
+                    finish("xray", "foreground")
                 }
             }
             else -> if (active == null) stopSelf(startId)
@@ -162,12 +163,16 @@ class OksanaVpnService : VpnService() {
 
     private fun startSession(request: VpnRequest) {
         var error: String? = null
+        var stage = "initialize"
         try {
             XrayBridge.initialize(this)
+            stage = "prepare_config"
             val config = JSONObject(request.config)
+            stage = "geodata"
             val assets = prepareGeodata(request)
             val environment = JSONObject().put("xray.location.asset", assets.absolutePath)
             if (request.tun) {
+                stage = "dns"
                 val manager = getSystemService(ConnectivityManager::class.java)
                 val network = XrayBridge.physicalNetwork(manager)
                 val protector = DialerController { fd -> protect(fd.toInt()) }
@@ -181,30 +186,35 @@ class OksanaVpnService : VpnService() {
                 XrayBridge.setBootstrapDns(manager, network, protector)
                 dnsInstalled = true
 
+                stage = "app_rules"
                 if (request.processRules) installProcessRules(manager, config)
+                stage = "tun_interface"
                 val tunnel = createTunnel(request)
                 descriptor = tunnel
                 environment.put("xray.tun.fd", tunnel.fd.toString())
             }
             config.put("env", environment)
+            stage = "xray_start"
             XrayBridge.invoke("runXray", JSONObject().put("xrayJson", config.toString()))
             coreRunning = true
+            stage = "proxy_ready"
             if (!request.tun) verifyProxy(request.ports)
+            stage = "xray_state"
             if (!XrayBridge.invoke("getXrayState").optBoolean("running")) {
-                throw VpnFailure("xray")
+                throw VpnFailure("xray_state")
             }
         } catch (failure: VpnFailure) {
             error = failure.code
         } catch (_: Exception) {
             error = "xray"
         } catch (_: LinkageError) {
-            error = "xray"
+            error = "xray_library"
         }
         if (error != null) closeSession()
         main.post {
             if (stopping || destroyed) return@post
             if (error != null) {
-                finish(error)
+                finish(error, stage)
             } else {
                 publish("running", ports = request.ports)
                 notificationProfile = request.profileName to request.tun
@@ -375,17 +385,17 @@ class OksanaVpnService : VpnService() {
         geodata = null
     }
 
-    private fun finish(error: String?) {
+    private fun finish(error: String?, stage: String? = null) {
         notificationProfile = null
         main.removeCallbacks(trafficUpdate)
         val start = startResult
         startResult = null
         active = null
         stopping = false
-        publish(if (error == null) "disconnected" else "error", error = error)
+        publish(if (error == null) "disconnected" else "error", error = error, stage = stage)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
-        start?.error(error ?: "cancelled", null, null)
+        start?.error(error ?: "cancelled", null, stage?.let { mapOf("stage" to it) })
         stopResults.forEach { it.success(snapshot) }
         stopResults.clear()
     }

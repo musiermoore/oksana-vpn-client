@@ -90,15 +90,18 @@ class MacosVpnRuntime implements VpnRuntime, VpnConnectivityProbe {
       _publish();
     });
     _publish();
-    await runtime.connect(
-      profile,
-      mode,
-      routingSettings: routingSettings,
-      globalDnsSettings: globalDnsSettings,
-      localSocksAuthSettings: localSocksAuthSettings,
-    );
-    _snapshot = runtime.snapshot;
-    _publish();
+    try {
+      await runtime.connect(
+        profile,
+        mode,
+        routingSettings: routingSettings,
+        globalDnsSettings: globalDnsSettings,
+        localSocksAuthSettings: localSocksAuthSettings,
+      );
+    } finally {
+      _snapshot = runtime.snapshot;
+      _publish();
+    }
   }
 
   @override

@@ -5,12 +5,15 @@ import 'package:flutter/services.dart';
 
 import '../app_theme.dart';
 import '../models/local_socks_auth_settings.dart';
+import '../models/profile_ping_target.dart';
 import '../models/vpn_routing_settings.dart';
 import '../vpn/vpn_runtime.dart';
 import '../widgets/settings_action_card.dart';
+import '../widgets/settings_subpage_app_bar.dart';
 import 'application_routing_screen.dart';
 import 'appearance_settings_screen.dart';
 import 'routing_settings_screen.dart';
+import 'ping_settings_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
@@ -32,6 +35,8 @@ class SettingsScreen extends StatefulWidget {
     required this.currentLocalSocksAuthSettings,
     required this.onLocalSocksAuthSettingsChanged,
     this.onManageSubscriptions,
+    this.httpPingTarget = defaultHttpPingTarget,
+    this.onHttpPingTargetChanged,
   });
 
   final VpnMode vpnMode;
@@ -52,6 +57,8 @@ class SettingsScreen extends StatefulWidget {
   final Future<void> Function(LocalSocksAuthSettings)
       onLocalSocksAuthSettingsChanged;
   final VoidCallback? onManageSubscriptions;
+  final String httpPingTarget;
+  final Future<void> Function(String)? onHttpPingTargetChanged;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -74,6 +81,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       widget.localSocksAuthSettings;
   late LocalSocksAuthSettings _savedLocalSocksAuthSettings =
       widget.localSocksAuthSettings;
+  late String _httpPingTarget = widget.httpPingTarget;
   bool _showSocksPassword = false;
   bool _applying = false;
 
@@ -166,6 +174,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (settings == null || !mounted) return;
     setState(() => _routingSettings = settings);
     await _applyChanges(() => widget.onRoutingSettingsChanged(settings));
+  }
+
+  Future<void> _openPingSettings() async {
+    final callback = widget.onHttpPingTargetChanged;
+    if (callback == null) return;
+    final address = await Navigator.of(context).push<String>(MaterialPageRoute(
+      builder: (_) => PingSettingsScreen(target: _httpPingTarget),
+    ));
+    if (!mounted || address == null || address == _httpPingTarget) return;
+    try {
+      await callback(address);
+      if (mounted) setState(() => _httpPingTarget = address);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Не удалось сохранить адрес проверки.')));
+      }
+    }
   }
 
   Future<void> _openGlobalDnsSettings() async {
@@ -439,6 +465,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                   ],
+                  const SizedBox(height: 24),
+                  Text('Ping',
+                      style: theme.textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  SettingsActionCard(
+                    enabled: widget.onHttpPingTargetChanged != null,
+                    child: ListTile(
+                      enabled: widget.onHttpPingTargetChanged != null,
+                      onTap: widget.onHttpPingTargetChanged != null
+                          ? _openPingSettings
+                          : null,
+                      leading: Icon(Icons.speed_rounded, color: colors.primary),
+                      title: const Text('Адрес проверки HTTP'),
+                      subtitle: Text(_httpPingTarget,
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                    ),
+                  ),
                   if (widget.runtime.supports(VpnMode.proxy)) ...[
                     const SizedBox(height: 24),
                     Text(
@@ -690,21 +735,45 @@ class _GlobalDnsSettingsScreenState extends State<_GlobalDnsSettingsScreen> {
   }
 
   void _selectProvider(RoutingDnsProvider provider) {
-    final previousProvider = _provider;
-    final preset = RoutingDnsProviderPreset.forProvider(provider);
-    if (preset != null) {
-      _serverController.text = preset.server;
-      _bootstrapController.text = preset.bootstrapIp;
-    } else if (provider == RoutingDnsProvider.custom &&
-        previousProvider != RoutingDnsProvider.custom) {
-      final previousPreset =
-          RoutingDnsProviderPreset.forProvider(previousProvider);
-      if (previousPreset != null) {
-        _serverController.text = previousPreset.server;
-        _bootstrapController.text = previousPreset.bootstrapIp;
-      }
-    }
     setState(() => _provider = provider);
+  }
+
+  String _providerAddress(RoutingDnsProvider provider) {
+    if (provider == RoutingDnsProvider.internal) {
+      return 'DNS из конфигурации VPN';
+    }
+    if (provider == RoutingDnsProvider.custom) {
+      final value = _serverController.text.trim();
+      return value.isEmpty ? 'Указать собственный адрес' : value;
+    }
+    return GlobalDnsSettings(provider: provider)
+        .upstreams
+        .map((server) => server.server)
+        .join('\n');
+  }
+
+  Widget _providerOption(RoutingDnsProvider provider) {
+    final selected = provider == _provider;
+    final colors = Theme.of(context).colorScheme;
+    return SettingsActionCard(
+      selected: selected,
+      child: ListTile(
+        selected: selected,
+        onTap: () => _selectProvider(provider),
+        leading: Icon(
+            provider == RoutingDnsProvider.custom
+                ? Icons.edit_outlined
+                : Icons.dns_outlined,
+            color: selected ? colors.primary : colors.onSurfaceVariant),
+        title: Text(_globalDnsProviderLabel(provider)),
+        subtitle: Text(_providerAddress(provider)),
+        trailing: Icon(
+            selected
+                ? Icons.radio_button_checked_rounded
+                : Icons.radio_button_off,
+            color: selected ? colors.primary : colors.onSurfaceVariant),
+      ),
+    );
   }
 
   String? _validateServer(String? raw) {
@@ -724,8 +793,13 @@ class _GlobalDnsSettingsScreenState extends State<_GlobalDnsSettingsScreen> {
   String? _validateBootstrapIp(String? raw) {
     final value = raw?.trim() ?? '';
     if (value.isEmpty) {
-      final uri = Uri.tryParse(_serverController.text.trim());
-      if (uri != null && InternetAddress.tryParse(uri.host) == null) {
+      final server = _serverController.text.trim();
+      if (InternetAddress.tryParse(server) != null) return null;
+      final uri = Uri.tryParse(server);
+      if (uri != null &&
+          uri.hasAuthority &&
+          uri.host.isNotEmpty &&
+          InternetAddress.tryParse(uri.host) == null) {
         return 'Для DoH-ссылки с доменом укажите IP для первого подключения.';
       }
       return null;
@@ -743,26 +817,24 @@ class _GlobalDnsSettingsScreenState extends State<_GlobalDnsSettingsScreen> {
     }
     Navigator.of(context).pop(GlobalDnsSettings(
       provider: _provider,
-      customServer: _provider == RoutingDnsProvider.custom
-          ? _serverController.text.trim()
-          : null,
-      customBootstrapIp: _provider == RoutingDnsProvider.custom
-          ? _bootstrapController.text.trim()
-          : null,
+      customServer: _serverController.text.trim().isEmpty
+          ? null
+          : _serverController.text.trim(),
+      customBootstrapIp: _bootstrapController.text.trim().isEmpty
+          ? null
+          : _bootstrapController.text.trim(),
     ));
   }
 
   @override
   Widget build(BuildContext context) {
-    final preset = RoutingDnsProviderPreset.forProvider(_provider);
-    final presetSettings = GlobalDnsSettings(provider: _provider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Системный DNS для TUN')),
+      appBar: const SettingsSubpageAppBar(title: 'Системный DNS для TUN'),
       body: SafeArea(
         child: Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
+            constraints: const BoxConstraints(maxWidth: 900),
             child: Form(
               key: _formKey,
               child: Column(children: [
@@ -776,41 +848,9 @@ class _GlobalDnsSettingsScreenState extends State<_GlobalDnsSettingsScreen> {
                         'Этот DNS используется для всего системного трафика в режиме TUN. Если маршрутизация включена, DNS её активного шаблона имеет приоритет.',
                       ),
                       const SizedBox(height: 14),
-                      DropdownButtonFormField<RoutingDnsProvider>(
-                        initialValue: _provider,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Провайдер DNS',
-                          border: OutlineInputBorder(),
-                        ),
-                        items: RoutingDnsProvider.values
-                            .map((provider) => DropdownMenuItem(
-                                  value: provider,
-                                  child:
-                                      Text(_globalDnsProviderLabel(provider)),
-                                ))
-                            .toList(growable: false),
-                        onChanged: (provider) {
-                          if (provider != null) _selectProvider(provider);
-                        },
-                      ),
-                      if (preset != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          presetSettings.upstreams
-                              .map((upstream) =>
-                                  '${upstream.server}\nДля системного DNS используется ${upstream.bootstrapIp}.')
-                              .join('\n\n'),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        if (presetSettings.usesCloudflareAndGoogle) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            'Xray использует Cloudflare первым, а Google — как резерв, если не получит подходящий ответ.',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ] else if (_provider == RoutingDnsProvider.custom) ...[
+                      for (final provider in RoutingDnsProvider.values)
+                        _providerOption(provider),
+                      if (_provider == RoutingDnsProvider.custom) ...[
                         const SizedBox(height: 12),
                         TextFormField(
                           controller: _serverController,
@@ -827,6 +867,9 @@ class _GlobalDnsSettingsScreenState extends State<_GlobalDnsSettingsScreen> {
                           decoration: const InputDecoration(
                             labelText: 'IP для первого подключения',
                             hintText: 'Например, 9.9.9.9',
+                            helperText:
+                                'IP DoH-сервера для поиска домена без DNS.',
+                            helperMaxLines: 2,
                           ),
                           validator: _validateBootstrapIp,
                         ),

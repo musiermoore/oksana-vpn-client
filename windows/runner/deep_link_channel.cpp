@@ -19,7 +19,7 @@ namespace {
 constexpr char kChannelName[] = "oksanavpn/deep_links";
 constexpr wchar_t kProtocolKey[] = L"Software\\Classes\\oksanavpn";
 constexpr wchar_t kTelegramLoginUrl[] =
-    L"https://public.oksana1984.ru/login?desktop=1";
+    L"https://oksana1984.ru/login?desktop=1";
 constexpr size_t kMaxTemplateSize = 10 * 1024 * 1024;
 
 bool IsAuthDeepLink(const std::string& value) {

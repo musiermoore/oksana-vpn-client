@@ -13,7 +13,7 @@ private let configurationPath = runtimeDirectory + "/active.json"
 private let dnsSnapshotPath = runtimeDirectory + "/previous-dns.json"
 private let maximumRequestBytes = 96 * 1024 * 1024
 private let maximumGeoDataBytes = 32 * 1024 * 1024
-private let helperAPIVersion = 2
+private let helperAPIVersion = 4
 
 final class VpnDaemon {
   private let queue = DispatchQueue(label: "com.oksana1984.oksanaVpnDesktop.daemon")
@@ -167,6 +167,9 @@ final class VpnDaemon {
       default:
         writeResponse(["ok": false, "error": "Unsupported VPN service command."], to: client)
       }
+    } catch let failure as XrayStartupFailure {
+      writeResponse(["ok": false, "error": "Xray startup failed.",
+                     "diagnostic": failure.payload], to: client)
     } catch {
       writeResponse(["ok": false, "error": error.localizedDescription], to: client)
     }
@@ -229,8 +232,9 @@ final class VpnDaemon {
     process.environment = ProcessInfo.processInfo.environment.merging([
       "XRAY_LOCATION_ASSET": assetDirectory,
     ]) { _, new in new }
-    process.standardOutput = FileHandle.nullDevice
-    process.standardError = FileHandle.nullDevice
+    let startupCapture = XrayStartupCapture()
+    process.standardOutput = startupCapture.pipe
+    process.standardError = startupCapture.pipe
     process.terminationHandler = { [weak self] _ in
       self?.queue.async { [weak self] in
         self?.restoreSystemDNS()
@@ -239,9 +243,11 @@ final class VpnDaemon {
     }
     do {
       try process.run()
+      startupCapture.beginDraining()
     } catch {
       try? FileManager.default.removeItem(atPath: configurationPath)
-      throw Self.error("Could not start the VPN engine.")
+      throw XrayStartupFailure(code: "process", stage: "process_start", cause: nil,
+                               status: Int32(clamping: (error as NSError).code), termination: nil)
     }
 
     xray = process
@@ -257,11 +263,15 @@ final class VpnDaemon {
     }
     guard process.isRunning, tunnelInterfaceCreated else {
       let didExit = !process.isRunning
+      let exitCode = didExit ? process.terminationStatus : nil
+      let termination = didExit ? (process.terminationReason == .uncaughtSignal ? "signal" : "exit") : nil
+      let reason = startupCapture.endStartup(waitForExit: didExit)
       try? stop()
-      throw Self.error(didExit
-        ? "Xray exited during startup. Check the selected server profile."
-        : "Xray did not create the VPN tunnel interface.")
+      throw XrayStartupFailure(code: didExit ? "xray_exit" : "tunnel_interface",
+                               stage: didExit ? "xray_start" : "tun_interface", cause: reason,
+                               status: exitCode, termination: termination)
     }
+    _ = startupCapture.endStartup(waitForExit: false)
     do {
       try configureSystemDNS(from: profile["dns"])
     } catch {
@@ -485,6 +495,12 @@ final class VpnDaemon {
   private static func error(_ message: String) -> NSError {
     NSError(domain: daemonLabel, code: 1, userInfo: [NSLocalizedDescriptionKey: message])
   }
+}
+
+// Safe build-time introspection, before any daemon initialization.
+if CommandLine.arguments == [CommandLine.arguments[0], "--helper-api-version"] {
+  print(helperAPIVersion)
+  exit(0)
 }
 
 let daemon = VpnDaemon()

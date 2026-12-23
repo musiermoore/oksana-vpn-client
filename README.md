@@ -4,7 +4,7 @@ Flutter client for macOS ARM64, Windows x64, and Android. The Vue application in
 
 ## Current scope
 
-- Subscription UUID entry and profile download from `https://connect.oksana1984.ru/start?token=<UUID>`.
+- Subscription UUID entry and profile download from `https://connect.oksana1984.ru/app?token=<UUID>`.
 - Server/profile selection and VPN controls.
 - Local Xray SOCKS/HTTP proxy mode. It exposes the profile's local proxy endpoints and does not change system-wide proxy settings.
 - TUN mode through Xray's native macOS `utun` inbound and Windows Wintun adapter.
@@ -25,7 +25,7 @@ The Xcode build phase bundles Xray, geodata, and the helper. Set `XRAY_EXECUTABL
 Override the subscription endpoint at build time if needed:
 
 ```sh
-flutter run -d macos --dart-define=SUBSCRIPTION_ENDPOINT=https://connect.oksana1984.ru/start
+flutter run -d macos --dart-define=SUBSCRIPTION_ENDPOINT=https://connect.oksana1984.ru/app
 ```
 
 On Windows, install Flutter and Visual Studio Build Tools (or Visual Studio Community) with the **Desktop development with C++** workload and the **C++ ATL for x64/x86** component. VS Code is an editor and does not include these C++ build tools. The ATL headers are required by `flutter_secure_storage_windows`. Enable **Developer Mode** in Windows Settings so Flutter can create the symlinks required by plugins, then start the debug build from PowerShell:

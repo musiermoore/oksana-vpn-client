@@ -10,6 +10,8 @@ import '../services/routing_geo_data_loader.dart';
 import '../services/xray_global_dns_configuration.dart';
 import '../services/xray_routing_configuration.dart';
 import 'vpn_runtime.dart';
+import 'vpn_diagnostic.dart';
+import 'macos_helper_install_diagnostics.dart';
 
 class MacosDaemonTunnelRuntime implements VpnRuntime {
   static const _socketPath = '/var/run/com.oksana1984.oksanaVpnDesktop.sock';
@@ -20,6 +22,29 @@ class MacosDaemonTunnelRuntime implements VpnRuntime {
 
   VpnRuntimePhase _phase = VpnRuntimePhase.disconnected;
   String? _errorMessage;
+  VpnDiagnostic? _diagnostic;
+  int? _installedHelperVersion;
+  MacosHelperManifest? _bundledManifest;
+
+  VpnDiagnostic _withVersions(VpnDiagnostic diagnostic) =>
+      diagnostic.withHelperVersions(
+          expected: requiredMacosHelperVersion,
+          installed: _installedHelperVersion,
+          bundled: _bundledManifest?.apiVersion,
+          core: _bundledManifest?.coreVersion);
+
+  Never _installFailure(String code,
+      {String stage = 'install_preflight', int? systemCode}) {
+    final diagnostic = _withVersions(
+        VpnDiagnostic.fromCode(code, stage: stage, systemCode: systemCode));
+    throw VpnRuntimeException(diagnostic.summary, diagnostic: diagnostic);
+  }
+
+  int? _helperVersion(Map<String, dynamic> status) {
+    final value = status['apiVersion'];
+    return value is int && value > 0 && value <= 1000 ? value : null;
+  }
+
   Timer? _statusTimer;
   bool _statusCheckInProgress = false;
   bool _disposed = false;
@@ -32,6 +57,7 @@ class MacosDaemonTunnelRuntime implements VpnRuntime {
   VpnRuntimeSnapshot get snapshot => VpnRuntimeSnapshot(
         phase: _phase,
         errorMessage: _errorMessage,
+        diagnostic: _diagnostic,
       );
 
   @override
@@ -63,7 +89,9 @@ class MacosDaemonTunnelRuntime implements VpnRuntime {
 
     _setPhase(VpnRuntimePhase.starting);
     _errorMessage = null;
+    _diagnostic = null;
     _publish();
+    var stage = 'geodata';
     try {
       final rawGeoData = routingSettings.enabled
           ? await RoutingGeoDataLoader.download(routingSettings.activeTemplate)
@@ -71,10 +99,13 @@ class MacosDaemonTunnelRuntime implements VpnRuntime {
       final geoData = rawGeoData.map(
         (key, bytes) => MapEntry(key, base64Encode(bytes)),
       );
+      stage = 'prepare_config';
       final configuration = jsonEncode(
         _prepareConfiguration(profile, routingSettings, globalDnsSettings),
       );
+      stage = 'install_service';
       await _ensureServiceInstalled();
+      stage = 'service_start';
       final response = await _request({
         'command': 'start',
         'configuration': configuration,
@@ -83,21 +114,26 @@ class MacosDaemonTunnelRuntime implements VpnRuntime {
       _applyStatus(response['state'] as String? ?? 'running');
       _startStatusPolling();
     } on VpnRuntimeException catch (error) {
+      _diagnostic = _withVersions(
+          error.diagnostic ?? VpnDiagnostic.fromError(error, stage: stage));
       _setPhase(VpnRuntimePhase.error);
       _errorMessage = error.message;
       _publish();
       rethrow;
-    } on SocketException {
+    } on SocketException catch (error) {
+      _diagnostic = _withVersions(VpnDiagnostic.fromError(error, stage: stage));
       _setPhase(VpnRuntimePhase.error);
       _errorMessage = 'Не удалось связаться со службой VPN.';
       _publish();
       throw VpnRuntimeException(_errorMessage!);
-    } on ProcessException {
+    } on ProcessException catch (error) {
+      _diagnostic = _withVersions(VpnDiagnostic.fromError(error, stage: stage));
       _setPhase(VpnRuntimePhase.error);
       _errorMessage = 'Не удалось установить компонент VPN.';
       _publish();
       throw VpnRuntimeException(_errorMessage!);
-    } on Object {
+    } catch (error) {
+      _diagnostic = _withVersions(VpnDiagnostic.fromError(error, stage: stage));
       _setPhase(VpnRuntimePhase.error);
       _errorMessage = 'Не удалось запустить TUN-туннель.';
       _publish();
@@ -116,11 +152,14 @@ class MacosDaemonTunnelRuntime implements VpnRuntime {
       _statusTimer?.cancel();
       _statusTimer = null;
     } on VpnRuntimeException catch (error) {
+      _diagnostic = error.diagnostic ??
+          VpnDiagnostic.fromError(error, stage: 'service_stop');
       _setPhase(VpnRuntimePhase.error);
       _errorMessage = error.message;
       _publish();
       rethrow;
-    } on SocketException {
+    } on SocketException catch (error) {
+      _diagnostic = VpnDiagnostic.fromError(error, stage: 'service_stop');
       _setPhase(VpnRuntimePhase.error);
       _errorMessage = 'Не удалось связаться со службой VPN.';
       _publish();
@@ -232,30 +271,58 @@ class MacosDaemonTunnelRuntime implements VpnRuntime {
   }
 
   Future<void> _ensureServiceInstalled() async {
+    _bundledManifest = null;
+    _installedHelperVersion = null;
+    final resourceDirectory = _resourceDirectory;
+    final manifestFile = File('$resourceDirectory/vpn-helper-manifest.json');
+    try {
+      _bundledManifest =
+          MacosHelperManifest.parse(await manifestFile.readAsString());
+    } on FileSystemException {
+      // A stale native app may not contain the new manifest at all.
+    }
     try {
       final status = await _request({'command': 'status'});
-      if (status['apiVersion'] == 2) return;
+      _installedHelperVersion = _helperVersion(status);
+      if (_installedHelperVersion == requiredMacosHelperVersion) return;
     } on SocketException {
-      // The first TUN connection installs the helper through one macOS
-      // administrator authorization prompt.
+      // First install or stopped helper; preflight the complete bundle below.
     }
 
-    final resourceDirectory = _resourceDirectory;
+    final manifest = _bundledManifest;
+    if (manifest == null || manifest.apiVersion != requiredMacosHelperVersion) {
+      _installFailure('install_bundle_stale');
+    }
+    for (final name in [
+      'vpn-helper',
+      'xray',
+      'geoip.dat',
+      'geosite.dat',
+      'install_vpn_daemon.sh',
+      'com.oksana1984.oksanaVpnDesktop.daemon.plist'
+    ]) {
+      if (!await File('$resourceDirectory/$name').exists()) {
+        _installFailure('install_resource_missing');
+      }
+    }
+    final hashResult = await Process.run(
+        '/usr/bin/shasum', ['-a', '256', '$resourceDirectory/vpn-helper']);
+    final digest = RegExp(r'^([a-f0-9]{64})\s')
+        .firstMatch(hashResult.stdout as String)
+        ?.group(1);
+    if (hashResult.exitCode != 0 || !manifest.accepts(digest ?? '')) {
+      _installFailure('install_bundle_stale',
+          systemCode: hashResult.exitCode != 0 ? hashResult.exitCode : null);
+    }
     final installerPath = '$resourceDirectory/install_vpn_daemon.sh';
-    if (!await File(installerPath).exists()) {
-      throw const VpnRuntimeException(
-          'В приложении отсутствует установщик VPN-службы.');
-    }
-
     final uidResult = await Process.run('/usr/bin/id', ['-u']);
     if (uidResult.exitCode != 0) {
-      throw const ProcessException(
-          '/usr/bin/id', [], 'Could not determine the current user.');
+      _installFailure('install_owner_invalid',
+          stage: 'install_owner', systemCode: uidResult.exitCode);
     }
     final uid = (uidResult.stdout as String).trim();
     if (!RegExp(r'^[1-9][0-9]*$').hasMatch(uid)) {
-      throw const VpnRuntimeException(
-          'Не удалось определить текущую учётную запись.');
+      _installFailure('install_owner_invalid', stage: 'install_owner');
     }
 
     const appleScript = '''
@@ -266,25 +333,29 @@ on run argv
 end run
 ''';
     final result = await Process.run(
-      '/usr/bin/osascript',
-      ['-e', appleScript, installerPath, uid],
-    );
+        '/usr/bin/osascript', ['-e', appleScript, installerPath, uid]);
     if (result.exitCode != 0) {
-      throw const VpnRuntimeException(
-          'Установка VPN-службы отменена или завершилась ошибкой.');
+      final diagnostic = _withVersions(classifyMacosInstallerFailure(
+          result.stderr as String, result.exitCode));
+      throw VpnRuntimeException(diagnostic.summary, diagnostic: diagnostic);
     }
 
-    // Give launchd a moment to start the newly registered root helper.
+    // Delay after every unsuccessful poll (including an old-version reply).
+    bool responded = false;
     for (var attempt = 0; attempt < 20; attempt++) {
       try {
         final status = await _request({'command': 'status'});
-        if (status['apiVersion'] == 2) return;
+        responded = true;
+        _installedHelperVersion = _helperVersion(status);
+        if (_installedHelperVersion == requiredMacosHelperVersion) return;
       } on SocketException {
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        // launchd may still be starting the new service.
       }
+      await Future<void>.delayed(const Duration(milliseconds: 250));
     }
-    throw const VpnRuntimeException(
-        'VPN-служба установлена, но не ответила. Перезапусти приложение и попробуй ещё раз.');
+    _installFailure(
+        responded ? 'install_version_mismatch' : 'install_status_timeout',
+        stage: 'install_verify');
   }
 
   Future<Map<String, dynamic>> _request(Map<String, Object?> request) async {
@@ -310,8 +381,16 @@ end run
           .timeout(_maximumResponseWait);
       final response = jsonDecode(line) as Map<String, dynamic>;
       if (response['ok'] != true) {
-        throw VpnRuntimeException(
-            response['error'] as String? ?? 'VPN-служба отклонила команду.');
+        final structured = response['diagnostic'];
+        final diagnostic = structured is Map
+            ? VpnDiagnostic.fromNativePayload(structured)
+            : VpnDiagnostic.fromNativeMessage(response['error'] as String?,
+                stage: request['command'] == 'start'
+                    ? 'service_start'
+                    : request['command'] == 'stop'
+                        ? 'service_stop'
+                        : 'status');
+        throw VpnRuntimeException(diagnostic.summary, diagnostic: diagnostic);
       }
       return response;
     } on TimeoutException {
@@ -384,6 +463,7 @@ end run
     if (phase == VpnRuntimePhase.running ||
         phase == VpnRuntimePhase.disconnected) {
       _errorMessage = null;
+      _diagnostic = null;
     }
   }
 

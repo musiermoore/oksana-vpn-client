@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'vpn_diagnostic.dart';
+
 import '../models/local_socks_auth_settings.dart';
 import '../models/subscription_profile.dart';
 import '../models/vpn_routing_settings.dart';
@@ -12,11 +14,13 @@ class VpnRuntimeSnapshot {
   const VpnRuntimeSnapshot({
     required this.phase,
     this.errorMessage,
+    this.diagnostic,
     this.localProxyPorts = const [],
   });
 
   final VpnRuntimePhase phase;
   final String? errorMessage;
+  final VpnDiagnostic? diagnostic;
   final List<int> localProxyPorts;
 }
 
@@ -59,7 +63,9 @@ abstract interface class VpnApplicationCatalog {
 }
 
 class VpnRuntimeException implements Exception {
-  const VpnRuntimeException(this.message);
+  const VpnRuntimeException(this.message, {this.diagnostic});
+
+  final VpnDiagnostic? diagnostic;
 
   final String message;
 

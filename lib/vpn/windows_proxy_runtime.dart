@@ -10,6 +10,7 @@ import '../services/routing_geo_data_loader.dart';
 import '../services/xray_routing_configuration.dart';
 import '../services/xray_socks_authentication.dart';
 import 'vpn_runtime.dart';
+import 'vpn_diagnostic.dart';
 
 const _xrayExecutableOverride = String.fromEnvironment('XRAY_EXECUTABLE');
 
@@ -20,6 +21,7 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
   Directory? _workingDirectory;
   VpnRuntimePhase _phase = VpnRuntimePhase.disconnected;
   String? _errorMessage;
+  VpnDiagnostic? _diagnostic;
   List<int> _localProxyPorts = const [];
   int? _probeHttpPort;
   bool _disposed = false;
@@ -28,6 +30,7 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
   VpnRuntimeSnapshot get snapshot => VpnRuntimeSnapshot(
         phase: _phase,
         errorMessage: _errorMessage,
+        diagnostic: _diagnostic,
         localProxyPorts: _localProxyPorts,
       );
 
@@ -63,9 +66,11 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
 
     _phase = VpnRuntimePhase.starting;
     _errorMessage = null;
+    _diagnostic = null;
     _localProxyPorts = const [];
     _publish();
 
+    var stage = 'process_start';
     try {
       final executable = _resolveExecutable();
       if (!await executable.exists()) {
@@ -75,6 +80,7 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
       }
       _ensureNotDisposed();
 
+      stage = 'prepare_config';
       final configuration = _prepareConfiguration(
         profile,
         routingSettings,
@@ -90,6 +96,7 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
       final directory = await Directory.systemTemp.createTemp('oksana-vpn-');
       _workingDirectory = directory;
       _ensureNotDisposed();
+      stage = 'geodata';
       final assetDirectory = await _prepareAssetDirectory(
         directory,
         routingSettings,
@@ -101,6 +108,7 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
       );
       _ensureNotDisposed();
 
+      stage = 'process_start';
       final process = await Process.start(
         executable.path,
         ['run', '-c', configFile.path],
@@ -116,6 +124,7 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
       unawaited(process.stderr.drain<void>());
       unawaited(_watchProcess(process));
 
+      stage = 'proxy_ready';
       await _waitForProxy(ports.first);
       _localProxyPorts = ports;
       _phase = VpnRuntimePhase.running;
@@ -134,6 +143,7 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
       }
       await _cleanup();
       _phase = VpnRuntimePhase.error;
+      _diagnostic ??= VpnDiagnostic.fromError(error, stage: stage);
       _errorMessage = switch (error) {
         VpnRuntimeException runtimeError => runtimeError.message,
         ProcessException() => 'Не удалось запустить компонент VPN.',
@@ -215,6 +225,7 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
     _phase = VpnRuntimePhase.disconnected;
     _localProxyPorts = const [];
     _errorMessage = null;
+    _diagnostic = null;
     _publish();
   }
 
@@ -469,6 +480,8 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
     if (!identical(_process, process)) return;
 
     _process = null;
+    _diagnostic = VpnDiagnostic.fromCode('xray_exit',
+        stage: 'process_exit', systemCode: exitCode);
     await _cleanup();
     if (_phase == VpnRuntimePhase.stopping ||
         _phase == VpnRuntimePhase.disconnected) {

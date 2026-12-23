@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/local_socks_auth_settings.dart';
 import '../models/profile_ping_mode.dart';
+import '../models/profile_ping_target.dart';
 import '../models/vpn_routing_settings.dart';
 import '../vpn/vpn_runtime.dart';
 import 'secure_app_state_store.dart';
@@ -15,6 +16,20 @@ class AppSettingsStore {
   static const _globalDnsSettingsKey = 'global_dns_settings';
   static const _localSocksAuthSettingsKey = 'local_socks_auth_settings';
   static const _profilePingModeKey = 'profile_ping_mode';
+  static const _httpPingTargetKey = 'http_ping_target';
+
+  Future<String> readHttpPingTarget() async =>
+      normalizeHttpPingTarget(
+          await SecureAppStateStore.read(_httpPingTargetKey) ?? '') ??
+      defaultHttpPingTarget;
+
+  Future<void> saveHttpPingTarget(String target) {
+    final normalized = normalizeHttpPingTarget(target);
+    if (normalized == null) {
+      throw const FormatException('Invalid HTTP ping target');
+    }
+    return SecureAppStateStore.write(_httpPingTargetKey, normalized);
+  }
 
   Future<ProfilePingMode?> readProfilePingMode() async {
     final value = await SecureAppStateStore.read(_profilePingModeKey);

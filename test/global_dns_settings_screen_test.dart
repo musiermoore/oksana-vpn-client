@@ -66,7 +66,7 @@ void main() {
   });
 
   testWidgets('selects and saves a global DNS provider', (tester) async {
-    tester.view.physicalSize = const Size(450, 900);
+    tester.view.physicalSize = const Size(1400, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -101,14 +101,20 @@ void main() {
     await tester.tap(find.text('Системный DNS'));
     await tester.pumpAndSettle();
     expect(find.text('Системный DNS для TUN'), findsOneWidget);
+    expect(tester.widget<AppBar>(find.byType(AppBar)).elevation, 0);
+    expect(find.text('https://dns.google/dns-query'), findsOneWidget);
     expect(find.byType(AlertDialog), findsNothing);
 
-    await tester.tap(find.byType(DropdownButtonFormField<RoutingDnsProvider>));
-    await tester.pumpAndSettle();
+    expect(
+        find.byType(DropdownButtonFormField<RoutingDnsProvider>), findsNothing);
+    await tester.ensureVisible(find.text('Cloudflare'));
     await tester.tap(find.text('Cloudflare'));
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('https://cloudflare-dns.com/dns-query'),
+      find.descendant(
+          of: find.byWidgetPredicate(
+              (widget) => widget is ListTile && widget.selected),
+          matching: find.text('https://cloudflare-dns.com/dns-query')),
       findsOneWidget,
     );
 
@@ -146,8 +152,7 @@ void main() {
     await tester.scrollUntilVisible(find.text('Системный DNS'), 250);
     await tester.tap(find.text('Системный DNS'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(DropdownButtonFormField<RoutingDnsProvider>));
-    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Свой DNS'));
     await tester.tap(find.text('Свой DNS'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сохранить'));
@@ -155,6 +160,7 @@ void main() {
     expect(savedDns, isNull);
     expect(find.text('Укажите IP-адрес или HTTPS-ссылку DoH.'), findsOneWidget);
 
+    await tester.ensureVisible(find.byType(TextFormField).first);
     await tester.enterText(
         find.byType(TextFormField).first, 'https://dns.example/dns-query');
     await tester.tap(find.text('Сохранить'));
@@ -170,6 +176,24 @@ void main() {
     await tester.tap(find.text('Сохранить'));
     await tester.pumpAndSettle();
     expect(savedDns?.customBootstrapIp, '9.9.9.9');
+
+    savedDns = null;
+    await tester.ensureVisible(find.text('Системный DNS'));
+    await tester.tap(find.text('Системный DNS'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Свой DNS'));
+    await tester.tap(find.text('Свой DNS'));
+    await tester.pumpAndSettle();
+    final server = find.byType(TextFormField).first;
+    await tester.ensureVisible(server);
+    await tester.enterText(server, '9.9.9.9');
+    final directBootstrap = find.byType(TextFormField).last;
+    await tester.ensureVisible(directBootstrap);
+    await tester.enterText(directBootstrap, '');
+    await tester.tap(find.text('Сохранить'));
+    await tester.pumpAndSettle();
+    expect(savedDns?.customServer, '9.9.9.9');
+    expect(savedDns?.customBootstrapIp, isNull);
   });
 }
 

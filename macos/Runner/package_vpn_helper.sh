@@ -34,7 +34,8 @@ xcrun --sdk macosx swiftc \
   -O \
   -framework Foundation \
   -o "$resources_directory/vpn-helper" \
-  "$source_directory/main.swift"
+  "$source_directory/main.swift" \
+  "$source_directory/XrayStartupDiagnostics.swift"
 
 cp "$xray_binary" "$resources_directory/xray"
 for asset in geoip.dat geosite.dat; do
@@ -52,3 +53,16 @@ cp "$source_directory/com.oksana1984.oksanaVpnDesktop.daemon.plist" \
 chmod 0755 "$resources_directory/vpn-helper" "$resources_directory/xray" "$resources_directory/install_vpn_daemon.sh"
 codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --timestamp=none "$resources_directory/vpn-helper"
 codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --timestamp=none "$resources_directory/xray"
+
+# A versioned, signed-binary fingerprint lets Dart reject stale hot-reload
+# bundles before opening an administrator authorization prompt.
+helper_api_version="$("$resources_directory/vpn-helper" --helper-api-version)"
+[[ "$helper_api_version" =~ ^[0-9]+$ ]]
+helper_sha256="$(/usr/bin/shasum -a 256 "$resources_directory/vpn-helper" | /usr/bin/awk '{ print $1 }')"
+[[ "$helper_sha256" =~ ^[a-f0-9]{64}$ ]]
+core_version="$("$resources_directory/xray" version | /usr/bin/awk 'NR == 1 {print $2}')"
+if [[ ! "$core_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9]+)*$ ]]; then
+  core_version="unknown"
+fi
+printf '{"apiVersion":%s,"helperSHA256":"%s","coreVersion":"%s"}\n' \
+  "$helper_api_version" "$helper_sha256" "$core_version" > "$resources_directory/vpn-helper-manifest.json"

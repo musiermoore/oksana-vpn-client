@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../widgets/settings_action_card.dart';
+import '../widgets/settings_subpage_app_bar.dart';
 
 class AppearanceSettingsScreen extends StatelessWidget {
   const AppearanceSettingsScreen({
@@ -14,25 +15,7 @@ class AppearanceSettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: theme.scaffoldBackgroundColor,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(
-            height: 1,
-            thickness: 1,
-            color: theme.dividerColor,
-          ),
-        ),
-        title: Text(
-          'Внешний вид',
-          style: theme.textTheme.titleMedium
-              ?.copyWith(fontSize: 18, fontWeight: FontWeight.w700),
-        ),
-      ),
+      appBar: const SettingsSubpageAppBar(title: 'Внешний вид'),
       body: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(

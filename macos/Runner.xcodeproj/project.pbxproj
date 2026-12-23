@@ -296,12 +296,15 @@
 			files = (
 			);
 			inputPaths = (
+				"$(SRCROOT)/Runner/package_vpn_helper.sh",
 				"$(SRCROOT)/PrivilegedHelper/main.swift",
+				"$(SRCROOT)/PrivilegedHelper/XrayStartupDiagnostics.swift",
 				"$(SRCROOT)/PrivilegedHelper/install_vpn_daemon.sh",
 				"$(SRCROOT)/PrivilegedHelper/com.oksana1984.oksanaVpnDesktop.daemon.plist",
 			);
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/vpn-helper",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/vpn-helper-manifest.json",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/xray",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/geoip.dat",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/geosite.dat",

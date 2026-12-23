@@ -21,7 +21,20 @@ internal object XrayBridge {
             .put("method", method)
             .put("payload", payload)
         val response = JSONObject(LibXray.invoke(request.toString()))
-        if (!response.optBoolean("success")) throw VpnFailure("xray")
+        if (!response.optBoolean("success")) {
+            // Inspect the native error transiently; return only fixed reason codes.
+            val detail = response.opt("error")?.toString()?.lowercase().orEmpty()
+            val code = when {
+                "address already in use" in detail -> "address_in_use"
+                "failed to load config" in detail || "invalid config" in detail ||
+                    "failed to build config" in detail || "failed to parse" in detail -> "xray_config"
+                "geoip" in detail || "geosite" in detail || "geodata" in detail -> "geodata"
+                "dns" in detail -> "xray_dns"
+                "transport" in detail -> "xray_transport"
+                else -> "xray"
+            }
+            throw VpnFailure(code)
+        }
         return response.getJSONObject("data")
     }
 

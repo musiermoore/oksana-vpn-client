@@ -9,6 +9,7 @@ import '../models/vpn_routing_settings.dart';
 import '../services/routing_geo_data_loader.dart';
 import 'android_xray_configuration.dart';
 import 'vpn_runtime.dart';
+import 'vpn_diagnostic.dart';
 
 class AndroidVpnRuntime
     implements
@@ -17,8 +18,9 @@ class AndroidVpnRuntime
         VpnPlatformFeatures,
         VpnApplicationCatalog {
   AndroidVpnRuntime() {
-    _subscription = _events.listen(_acceptState, onError: (Object _) {
-      _update(const VpnRuntimeSnapshot(
+    _subscription = _events.listen(_acceptState, onError: (Object error) {
+      _update(VpnRuntimeSnapshot(
+        diagnostic: VpnDiagnostic.fromError(error, stage: 'status'),
         phase: VpnRuntimePhase.error,
         errorMessage: 'Потеряна связь со службой Android VPN.',
       ));
@@ -115,7 +117,9 @@ class AndroidVpnRuntime
           ? error.message
           : _message(error is PlatformException ? error.code : null);
       _update(VpnRuntimeSnapshot(
-          phase: VpnRuntimePhase.error, errorMessage: message));
+          phase: VpnRuntimePhase.error,
+          errorMessage: message,
+          diagnostic: VpnDiagnostic.fromError(error, stage: 'native_start')));
       throw VpnRuntimeException(message);
     }
   }
@@ -129,11 +133,13 @@ class AndroidVpnRuntime
     try {
       final state = await _channel.invokeMapMethod<String, Object?>('stop');
       if (operation == _operation) _acceptState(state);
-    } catch (_) {
+    } catch (error) {
       if (operation != _operation) return;
       const message = 'Не удалось отключить Android VPN.';
-      _update(const VpnRuntimeSnapshot(
-          phase: VpnRuntimePhase.error, errorMessage: message));
+      _update(VpnRuntimeSnapshot(
+          phase: VpnRuntimePhase.error,
+          errorMessage: message,
+          diagnostic: VpnDiagnostic.fromError(error, stage: 'disconnect')));
       throw const VpnRuntimeException(message);
     }
   }
@@ -167,6 +173,10 @@ class AndroidVpnRuntime
       phase: phase,
       localProxyPorts:
           ports is List ? ports.whereType<int>().toList() : const [],
+      diagnostic: phase == VpnRuntimePhase.error
+          ? VpnDiagnostic.fromCode(value['error'],
+              stage: value['stage'] ?? 'native_start')
+          : null,
       errorMessage:
           phase == VpnRuntimePhase.error ? _message(value['error']) : null,
     ));

@@ -4,9 +4,11 @@ import 'dart:io';
 import '../models/subscription_metadata.dart';
 import '../models/subscription_profile.dart';
 
+const freeSubscriptionUrl = 'https://connect.oksana1984.ru/free';
+
 const _subscriptionEndpoint = String.fromEnvironment(
   'SUBSCRIPTION_ENDPOINT',
-  defaultValue: 'https://connect.oksana1984.ru/start',
+  defaultValue: 'https://connect.oksana1984.ru/app',
 );
 
 class SubscriptionApiException implements Exception {
@@ -29,7 +31,7 @@ class SubscriptionApi {
 
   static bool isValidUuid(String value) => _uuidPattern.hasMatch(value.trim());
 
-  Future<SubscriptionLoadResult> fetchProfiles(String input) async {
+  static Uri mainSubscriptionUri(String input) {
     final uuid = input.trim();
     if (!isValidUuid(uuid)) {
       throw const SubscriptionApiException('Введите корректный UUID подписки.');
@@ -47,10 +49,13 @@ class SubscriptionApi {
       throw const SubscriptionApiException('Адрес API настроен некорректно.');
     }
 
-    final uri = endpoint.replace(
+    return endpoint.replace(
       queryParameters: {...endpoint.queryParameters, 'token': uuid},
     );
+  }
 
+  Future<SubscriptionLoadResult> fetchProfiles(String input) async {
+    final uri = mainSubscriptionUri(input);
     try {
       final request =
           await _client.getUrl(uri).timeout(const Duration(seconds: 15));

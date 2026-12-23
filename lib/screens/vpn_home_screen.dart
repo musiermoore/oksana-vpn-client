@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show OverflowBoxFit;
@@ -7,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../models/subscription_metadata.dart';
 import '../models/subscription_profile.dart';
 import '../models/profile_ping_mode.dart';
+import '../models/profile_ping_target.dart';
 import '../models/local_socks_auth_settings.dart';
 import '../models/vpn_routing_settings.dart';
 import '../services/app_settings_store.dart';
@@ -16,6 +18,7 @@ import '../services/subscription_api.dart';
 import '../services/subscription_store.dart';
 import '../services/profile_ping_service.dart';
 import '../vpn/vpn_runtime.dart';
+import '../vpn/vpn_diagnostic.dart';
 import '../vpn/vpn_runtime_factory.dart';
 import '../vpn/vpn_connection_restarter.dart';
 import '../widgets/brand_header.dart';
@@ -23,8 +26,7 @@ import '../widgets/platform_emoji.dart';
 import 'settings_screen.dart';
 import 'subscription_screen.dart';
 
-final _connectivityTestUri =
-    Uri.https('connectivitycheck.gstatic.com', '/generate_204');
+const _freeSubscriptionKey = 'external:$freeSubscriptionUrl';
 
 String _profilePingModeLabel(ProfilePingMode mode) => switch (mode) {
       ProfilePingMode.http => 'HTTP',
@@ -50,6 +52,10 @@ class VpnHomeScreen extends StatefulWidget {
     this.primarySubscriptionError,
     this.primaryMetadata = const SubscriptionMetadata(),
     this.initialTab = 0,
+    this.runtime,
+    this.subscriptionApi,
+    this.subscriptionStore = const SubscriptionStore(),
+    this.authApi,
   });
 
   final List<SubscriptionProfile> profiles;
@@ -61,6 +67,10 @@ class VpnHomeScreen extends StatefulWidget {
   final String? primarySubscriptionError;
   final SubscriptionMetadata primaryMetadata;
   final int initialTab;
+  final VpnRuntime? runtime;
+  final SubscriptionApi? subscriptionApi;
+  final SubscriptionStore subscriptionStore;
+  final AuthApi? authApi;
 
   @override
   State<VpnHomeScreen> createState() => _VpnHomeScreenState();
@@ -68,12 +78,12 @@ class VpnHomeScreen extends StatefulWidget {
 
 class _VpnHomeScreenState extends State<VpnHomeScreen> {
   static const _deepLinkChannel = MethodChannel('oksanavpn/deep_links');
-  late final VpnRuntime _runtime = createVpnRuntime();
+  late final VpnRuntime _runtime = widget.runtime ?? createVpnRuntime();
   final _externalUrlController = TextEditingController();
-  final _subscriptionApi = SubscriptionApi();
-  final _subscriptionStore = const SubscriptionStore();
+  late final _subscriptionApi = widget.subscriptionApi ?? SubscriptionApi();
+  SubscriptionStore get _subscriptionStore => widget.subscriptionStore;
   final _settingsStore = const AppSettingsStore();
-  final _authApi = AuthApi();
+  late final _authApi = widget.authApi ?? AuthApi();
   final _authStore = const AuthStore();
 
   late final List<SubscriptionProfile> _primaryProfiles =
@@ -82,6 +92,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
   late List<SubscriptionProfile> _profiles = List.of(widget.profiles);
   final Map<String, List<SubscriptionProfile>> _externalProfilesByUrl = {};
   final Map<String, SubscriptionMetadata> _externalMetadataByUrl = {};
+  final Map<String, String> _externalFetchErrors = {};
   final Map<String, Timer> _subscriptionTimers = {};
   SubscriptionProfile? _selectedProfile;
   final Map<SubscriptionProfile, int> _pingResults = {};
@@ -91,7 +102,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
   bool _savingFavorites = false;
   bool _favoritesExpanded = true;
   bool _refreshingSubscriptions = false;
-  String? _activeSubscriptionKey = 'oksana';
+  String? _activeSubscriptionKey;
   VpnMode _selectedMode = VpnMode.tun;
   VpnRoutingSettings _routingSettings = const VpnRoutingSettings();
   GlobalDnsSettings _globalDnsSettings = const GlobalDnsSettings();
@@ -99,12 +110,16 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
       const LocalSocksAuthSettings();
   ThemeMode _selectedThemeMode = ThemeMode.system;
   ProfilePingMode _profilePingMode = ProfilePingMode.http;
+  String _httpPingTarget = defaultHttpPingTarget;
+  int _pingGeneration = 0;
   late int _selectedTab = widget.initialTab;
   bool _switchingServer = false;
   bool _restartingForSettings = false;
   bool _connectionSettingsLoaded = false;
-  List<String> _externalUrls = [];
-  bool _loadingExternal = false;
+  List<String> _externalUrls = [freeSubscriptionUrl];
+  final Set<String> _autoRefreshingKeys = {};
+  bool _loadingExternal = true;
+  bool _externalStoreLoaded = false;
   String? _externalError;
   String? _primarySubscriptionError;
   late AuthProfile? _accountProfile = widget.accountProfile;
@@ -112,11 +127,192 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
   bool _refreshingAccount = false;
   final Map<String, bool> _expandedServerGroups = {};
   String? _subscriptionError;
+  StreamSubscription<VpnRuntimeSnapshot>? _diagnosticSubscription;
+  VpnDiagnostic? _lastDiagnostic;
+  DateTime? _lastErrorAt;
+  final _diagnosticLog = <String>[];
+  VpnRuntimePhase? _lastLoggedPhase;
+  String? _lastLoggedDiagnostic;
+  String? _lastDiagnosticSubscriptionKind;
+  VpnMode? _lastDiagnosticMode;
+  String _diagnosticClientVersion = '—';
+
+  Future<void> _loadDiagnosticClientVersion() async {
+    try {
+      final manifest = await rootBundle.loadString('pubspec.yaml');
+      final raw = RegExp(r'^version:\s*(\S+)', multiLine: true)
+          .firstMatch(manifest)
+          ?.group(1);
+      if (mounted &&
+          raw != null &&
+          RegExp(r'^\d{1,4}\.\d{1,4}\.\d{1,4}([.+-][A-Za-z0-9]{1,16}){0,3}$')
+              .hasMatch(raw)) {
+        _diagnosticClientVersion = raw;
+      }
+    } catch (_) {}
+  }
+
+  void _rememberDiagnostic(VpnDiagnostic diagnostic) {
+    if (!mounted || _lastLoggedDiagnostic == diagnostic.description) return;
+    setState(() {
+      _lastDiagnostic = diagnostic;
+      _lastDiagnosticMode = _selectedMode;
+      _lastDiagnosticSubscriptionKind =
+          _activeSubscriptionKey == _freeSubscriptionKey
+              ? 'Free'
+              : _activeSubscriptionKey == 'oksana'
+                  ? 'Main'
+                  : _activeSubscriptionKey == null
+                      ? '—'
+                      : 'Third-party';
+      _lastErrorAt = DateTime.now();
+      _lastLoggedDiagnostic = diagnostic.description;
+      _appendDiagnosticLog('${diagnostic.stage}: ${diagnostic.code}'
+          '${diagnostic.systemCode == null ? '' : ':${diagnostic.systemCode}'}'
+          '${diagnostic.causeCode == null ? '' : ' (${diagnostic.causeCode})'}');
+    });
+  }
+
+  void _appendDiagnosticLog(String entry) {
+    _diagnosticLog.add('${DateTime.now().toIso8601String()}  $entry');
+    if (_diagnosticLog.length > 30) _diagnosticLog.removeAt(0);
+  }
+
+  void _observeRuntime(VpnRuntimeSnapshot state) {
+    if (!mounted) return;
+    if (state.phase != _lastLoggedPhase) {
+      _appendDiagnosticLog('VPN: ${state.phase.name}');
+      if (state.phase == VpnRuntimePhase.starting) _lastLoggedDiagnostic = null;
+      _lastLoggedPhase = state.phase;
+    }
+    if (state.phase == VpnRuntimePhase.error) {
+      _rememberDiagnostic(state.diagnostic ??
+          VpnDiagnostic.fromCode(
+              VpnDiagnostic.classifyMessage(state.errorMessage),
+              stage: 'runtime'));
+    } else if (state.phase == VpnRuntimePhase.disconnected &&
+        !_switchingServer) {
+      setState(_selectAvailableSubscription);
+    } else if (state.phase == VpnRuntimePhase.running) {
+      setState(() {
+        _lastDiagnostic = null;
+        _lastErrorAt = null;
+      });
+    }
+  }
+
+  void _recordConnectionError(Object error) {
+    final state = _runtime.snapshot;
+    final diagnostic =
+        state.phase == VpnRuntimePhase.error && state.diagnostic != null
+            ? state.diagnostic!
+            : (error is VpnRuntimeException ? error.diagnostic : null) ??
+                VpnDiagnostic.fromError(error, stage: 'connect');
+    _rememberDiagnostic(diagnostic);
+    _showMessage(diagnostic.summary);
+  }
+
+  Future<void> _showDiagnostics() async {
+    final error = _lastDiagnostic;
+    if (error == null) return;
+    final header = [
+      'Диагностика Oksana VPN',
+      'Клиент: $_diagnosticClientVersion (${const bool.fromEnvironment('dart.vm.product') ? 'release' : 'dev'})',
+      'Платформа: ${Platform.operatingSystem}',
+      'Режим: ${(_lastDiagnosticMode ?? _selectedMode).name}',
+      'Подписка: ${_lastDiagnosticSubscriptionKind ?? '—'}',
+      'Время: ${_lastErrorAt?.toIso8601String() ?? '—'}',
+      '',
+      error.description,
+    ].join('\n');
+    final log = List<String>.of(_diagnosticLog);
+    final report = '$header\n\nПоследние события:\n${log.join('\n')}';
+    var expanded = false;
+    await showDialog<void>(
+        context: context,
+        builder: (context) => StatefulBuilder(
+              builder: (context, update) {
+                final colors = Theme.of(context).colorScheme;
+                final visible = expanded || log.length <= 5
+                    ? log
+                    : log.sublist(log.length - 5);
+                return AlertDialog(
+                  title: const Text('Диагностика подключения'),
+                  content: SizedBox(
+                      width: 560,
+                      child: SingleChildScrollView(
+                          child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SelectableText(header),
+                          const SizedBox(height: 12),
+                          Row(children: [
+                            Expanded(
+                                child: Text('Последние события (${log.length})',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelLarge)),
+                            if (log.length > 5)
+                              TextButton(
+                                  onPressed: () =>
+                                      update(() => expanded = !expanded),
+                                  child: Text(
+                                      expanded ? 'Свернуть' : 'Развернуть'))
+                          ]),
+                          Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                  color: colors.surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(8)),
+                              child: SelectableText(visible.join('\n'),
+                                  style: TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 12,
+                                      color: colors.onSurface))),
+                        ],
+                      ))),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('Закрыть')),
+                    FilledButton.icon(
+                        icon: const Icon(Icons.copy_rounded),
+                        label: const Text('Скопировать'),
+                        onPressed: () async {
+                          await Clipboard.setData(ClipboardData(text: report));
+                          if (!context.mounted) return;
+                          Navigator.pop(context);
+                          _showMessage('Диагностика скопирована');
+                        }),
+                  ],
+                );
+              },
+            ));
+  }
+
+  Widget _connectionError(VpnRuntimeSnapshot state) {
+    final diagnostic = _lastDiagnostic ?? state.diagnostic;
+    if (diagnostic == null) return const SizedBox.shrink();
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      Text(diagnostic.summary,
+          textAlign: TextAlign.center,
+          style: Theme.of(context)
+              .textTheme
+              .bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.error)),
+      TextButton.icon(
+          onPressed: _lastDiagnostic == null ? null : _showDiagnostics,
+          icon: const Icon(Icons.description_outlined, size: 16),
+          label: const Text('Подробнее')),
+    ]);
+  }
 
   bool get _pinging => _pingingProfiles.isNotEmpty;
 
   @override
   void dispose() {
+    unawaited(_diagnosticSubscription?.cancel());
     _runtime.dispose();
     for (final timer in _subscriptionTimers.values) {
       timer.cancel();
@@ -130,6 +326,15 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(_loadDiagnosticClientVersion());
+    // Guest entry is explicitly the built-in Free subscription, not whichever
+    // external provider happens to respond first. Signed-in entry starts on main.
+    _activeSubscriptionKey =
+        widget.authToken != null || _primaryProfiles.isNotEmpty
+            ? 'oksana'
+            : _freeSubscriptionKey;
+    _observeRuntime(_runtime.snapshot);
+    _diagnosticSubscription = _runtime.changes.listen(_observeRuntime);
     _primarySubscriptionError = widget.primarySubscriptionError;
     _primaryMetadata = widget.primaryMetadata;
     _selectedThemeMode = widget.themeMode;
@@ -142,8 +347,10 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     if (_profiles.isNotEmpty) {
       _selectedProfile = _profiles.first;
       _scheduleSubscriptionUpdate('oksana', _primaryMetadata);
-    } else {
-      _activeSubscriptionKey = null;
+    }
+    if (widget.authToken != null && _primaryProfiles.isEmpty) {
+      _scheduleSubscriptionUpdate('oksana', _primaryMetadata,
+          delay: const Duration(minutes: 5));
     }
     unawaited(_restoreExternalSubscriptions());
     unawaited(_restoreFavoriteProfiles());
@@ -179,6 +386,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
       final mode = await _settingsStore.readVpnMode();
       final themeMode = await _settingsStore.readThemeMode();
       final profilePingMode = await _settingsStore.readProfilePingMode();
+      final httpPingTarget = await _settingsStore.readHttpPingTarget();
       final routingSettings = await _settingsStore.readRoutingSettings();
       final globalDnsSettings = await _settingsStore.readGlobalDnsSettings();
       final localSocksAuthSettings =
@@ -195,6 +403,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
         }
         if (themeMode != null) _selectedThemeMode = themeMode;
         if (profilePingMode != null) _profilePingMode = profilePingMode;
+        _httpPingTarget = httpPingTarget;
         _routingSettings = routingSettings;
         _globalDnsSettings = globalDnsSettings;
         _localSocksAuthSettings = localSocksAuthSettings;
@@ -272,25 +481,30 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
   }
 
   Future<void> _restoreExternalSubscriptions() async {
+    var urls = <String>[freeSubscriptionUrl];
     try {
-      final urls = await _subscriptionStore.readExternalSubscriptions();
-      if (!mounted || urls.isEmpty) return;
-      await _refreshAllExternal(urls);
+      urls = SubscriptionStore.withManagedFree(
+          await _subscriptionStore.readExternalSubscriptions());
+      _externalStoreLoaded = true;
     } catch (_) {
-      if (mounted) {
-        setState(() =>
-            _externalError = 'Не удалось прочитать список сторонних подписок.');
-      }
+      _externalStoreLoaded = false;
+      // Built-in Free must remain visible and load even if secure storage is unavailable.
     }
+    if (!mounted) return;
+    await _refreshAllExternal(urls);
   }
 
   Map<String, List<SubscriptionProfile>> _subscriptionSets() {
     final sets = <String, List<SubscriptionProfile>>{};
-    if (_primaryProfiles.isNotEmpty) sets['oksana'] = _primaryProfiles;
+    if (widget.authToken != null || _primaryProfiles.isNotEmpty) {
+      sets['oksana'] = _primaryProfiles;
+    }
     for (final url in _externalUrls) {
       final profiles = _externalProfilesByUrl[url];
-      if (profiles != null && profiles.isNotEmpty) {
-        sets['external:$url'] = profiles;
+      if (SubscriptionStore.isManagedFree(url)) {
+        sets[_freeSubscriptionKey] = profiles ?? const [];
+      } else {
+        sets['external:$url'] = profiles ?? const [];
       }
     }
     return sets;
@@ -306,70 +520,107 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
   }
 
   String _subscriptionName(String key) {
+    if (key == 'oksana') return 'Основная подписка';
+    if (key == 'external:$freeSubscriptionUrl') return 'Бесплатная подписка';
     final title = _metadataFor(key).title;
     if (title != null && title.isNotEmpty) return title;
-    if (key == 'oksana') return 'Oksana VPN';
     final index = _externalUrls.indexOf(key.substring('external:'.length));
     return index < 0 ? 'Сторонняя подписка' : 'Сторонняя подписка ${index + 1}';
   }
 
-  void _selectAvailableSubscription({bool selectPrimaryFirst = false}) {
+  void _selectAvailableSubscription() {
+    // While a connection or explicit switch is in progress, refreshes can update
+    // provider caches but must not change the displayed/selected runtime config.
+    final phase = _runtime.snapshot.phase;
+    if (_switchingServer ||
+        (_selectedProfile != null &&
+            (phase == VpnRuntimePhase.running ||
+                phase == VpnRuntimePhase.starting ||
+                phase == VpnRuntimePhase.stopping))) {
+      return;
+    }
+
     final previousKey = _activeSubscriptionKey;
     final previousProfile = _selectedProfile;
     final sets = _subscriptionSets();
-    if (sets.isEmpty) {
-      _activeSubscriptionKey = null;
-      _profiles = [];
-      _selectedProfile = null;
-      return;
-    }
-    final preferredKey = selectPrimaryFirst && sets.containsKey('oksana')
-        ? 'oksana'
-        : sets.containsKey(_activeSubscriptionKey)
-            ? _activeSubscriptionKey!
-            : sets.keys.first;
-    _activeSubscriptionKey = preferredKey;
-    _profiles = sets[preferredKey]!;
-    if (!_profiles.contains(previousProfile)) {
-      final previousId = previousProfile?.stableId;
-      final preserved = previousKey == preferredKey && previousId != null
-          ? _profiles.where((profile) => profile.stableId == previousId)
+    final key = sets.containsKey(previousKey)
+        ? previousKey
+        : sets.containsKey(_freeSubscriptionKey)
+            ? _freeSubscriptionKey
+            : sets.keys.firstOrNull;
+    _activeSubscriptionKey = key;
+    _profiles = List.of(sets[key] ?? const <SubscriptionProfile>[]);
+    // Never use a matching ID or first config in a different subscription.
+    if (previousKey != key || !_profiles.contains(previousProfile)) {
+      final preserved = previousKey == key && previousProfile != null
+          ? _profiles.where(
+              (profile) => profile.favoriteKey == previousProfile.favoriteKey)
           : const <SubscriptionProfile>[];
-      _selectedProfile = preserved.isNotEmpty
-          ? preserved.first
-          : _profiles.isEmpty
-              ? null
-              : _profiles.first;
+      _selectedProfile = preserved.firstOrNull ?? _profiles.firstOrNull;
     }
   }
 
-  Future<Map<String, SubscriptionLoadResult>> _fetchExternal(
-      List<String> urls) async {
+  String _emptySubscriptionMessage() {
+    final key = _activeSubscriptionKey;
+    if (key == _freeSubscriptionKey) {
+      return _loadingExternal
+          ? 'Загружаем бесплатную подписку…'
+          : 'В бесплатной подписке нет доступных конфигураций.';
+    }
+    if (key == 'oksana') {
+      return _primarySubscriptionError ??
+          'В основной подписке нет доступных конфигураций.';
+    }
+    return 'В выбранной подписке нет доступных конфигураций.';
+  }
+
+  Future<Map<String, SubscriptionLoadResult>> _fetchExternal(List<String> urls,
+      {bool progressive = false}) async {
     final profilesByUrl = <String, SubscriptionLoadResult>{};
-    for (var i = 0; i < urls.length; i++) {
+    await Future.wait(urls.toSet().map((url) async {
       try {
-        profilesByUrl[urls[i]] =
-            await _subscriptionApi.fetchExternalProfiles(urls[i]);
+        final loaded = await _subscriptionApi.fetchExternalProfiles(url);
+        profilesByUrl[url] = loaded;
+        _clearExternalFetchError(url);
+        if (progressive && mounted) {
+          setState(() {
+            _mergeExternalResults({url: loaded});
+            _selectAvailableSubscription();
+          });
+        }
       } on SubscriptionApiException catch (error) {
+        _externalFetchErrors[url] = error.message;
         _externalError = error.message;
       }
-    }
+    }));
     return profilesByUrl;
+  }
+
+  void _clearExternalFetchError(String url) {
+    final old = _externalFetchErrors.remove(url);
+    if (old == null) return;
+    final remaining = _externalFetchErrors.values.firstOrNull;
+    if (_externalError == old) _externalError = remaining;
+    if (_subscriptionError == old) _subscriptionError = remaining;
   }
 
   Future<void> _refreshAllExternal(List<String> urls) async {
     setState(() {
       _loadingExternal = true;
       _externalError = null;
+      _externalUrls = SubscriptionStore.withManagedFree(urls);
     });
-    final externalProfiles = await _fetchExternal(urls);
+    final externalProfiles =
+        await _fetchExternal(_externalUrls, progressive: true);
     if (!mounted) return;
     setState(() {
-      _externalUrls = List.of(urls);
       _mergeExternalResults(externalProfiles);
       _scheduleExternalUpdates(externalProfiles);
       _selectAvailableSubscription();
       _loadingExternal = false;
+      if (!_externalStoreLoaded) {
+        _externalError ??= 'Не удалось прочитать список сторонних подписок.';
+      }
     });
   }
 
@@ -380,6 +631,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
         .removeWhere((url, _) => !_externalUrls.contains(url));
     _externalMetadataByUrl
         .removeWhere((url, _) => !_externalUrls.contains(url));
+    _externalFetchErrors.removeWhere((url, _) => !_externalUrls.contains(url));
     for (final entry in sources.entries) {
       _externalProfilesByUrl[entry.key] = entry.value.profiles;
       _externalMetadataByUrl[entry.key] = entry.value.metadata;
@@ -390,11 +642,25 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     Map<String, SubscriptionLoadResult> sources,
   ) {
     final activeUrls = sources.keys.toSet();
+    final removed = _subscriptionTimers.keys
+        .where((key) =>
+            key.startsWith('external:') &&
+            !_externalUrls.contains(key.substring('external:'.length)))
+        .toList();
+    for (final key in removed) {
+      _subscriptionTimers.remove(key)?.cancel();
+    }
     for (final url in _externalUrls) {
       final key = 'external:$url';
       final metadata = sources[url]?.metadata ?? _externalMetadataByUrl[url];
-      if (!activeUrls.contains(url) && metadata == null) {
-        _subscriptionTimers.remove(key)?.cancel();
+      if (!activeUrls.contains(url)) {
+        if (SubscriptionStore.isManagedFree(url)) {
+          _scheduleSubscriptionUpdate(
+              key, metadata ?? const SubscriptionMetadata(),
+              delay: metadata?.refreshInterval ?? const Duration(minutes: 5));
+        } else if (metadata != null) {
+          _scheduleSubscriptionUpdate(key, metadata);
+        }
         continue;
       }
       _scheduleSubscriptionUpdate(key, metadata!);
@@ -407,7 +673,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     Duration? delay,
   }) {
     _subscriptionTimers.remove(key)?.cancel();
-    final interval = delay ?? metadata.refreshInterval;
+    if (!mounted) return;
+    final managed = key == 'external:$freeSubscriptionUrl' || key == 'oksana';
+    final interval = delay ??
+        metadata.refreshInterval ??
+        (managed ? const Duration(hours: 1) : null);
     if (interval == null) return;
     _subscriptionTimers[key] = Timer(
       interval,
@@ -419,7 +689,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     if (!mounted) return;
     if (_runtime.snapshot.phase != VpnRuntimePhase.disconnected ||
         _refreshingSubscriptions ||
-        _loadingExternal) {
+        _loadingExternal ||
+        _autoRefreshingKeys.isNotEmpty) {
       _scheduleSubscriptionUpdate(
         key,
         _metadataFor(key),
@@ -428,6 +699,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
       return;
     }
 
+    _autoRefreshingKeys.add(key);
     try {
       if (key == 'oksana') {
         final token = widget.authToken;
@@ -455,20 +727,38 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
       final loaded = await _subscriptionApi.fetchExternalProfiles(url);
       if (!mounted || !_externalUrls.contains(url)) return;
       setState(() {
+        _clearExternalFetchError(url);
         _externalProfilesByUrl[url] = loaded.profiles;
         _externalMetadataByUrl[url] = loaded.metadata;
-        if (_activeSubscriptionKey == key) _selectAvailableSubscription();
+        _selectAvailableSubscription();
         _pingResults.clear();
       });
       _scheduleSubscriptionUpdate(key, loaded.metadata);
     } on AuthApiException catch (error) {
       if (mounted) setState(() => _subscriptionError = error.message);
-      _scheduleSubscriptionUpdate(key, _metadataFor(key));
+      _scheduleSubscriptionUpdate(key, _metadataFor(key),
+          delay:
+              _metadataFor(key).refreshInterval ?? const Duration(minutes: 5));
     } on SubscriptionApiException catch (error) {
-      if (mounted) setState(() => _subscriptionError = error.message);
-      _scheduleSubscriptionUpdate(key, _metadataFor(key));
+      if (mounted) {
+        setState(() {
+          if (key.startsWith('external:')) {
+            _externalFetchErrors[key.substring('external:'.length)] =
+                error.message;
+            _externalError = error.message;
+          }
+          _subscriptionError = error.message;
+        });
+      }
+      _scheduleSubscriptionUpdate(key, _metadataFor(key),
+          delay:
+              _metadataFor(key).refreshInterval ?? const Duration(minutes: 5));
     } catch (_) {
-      _scheduleSubscriptionUpdate(key, _metadataFor(key));
+      _scheduleSubscriptionUpdate(key, _metadataFor(key),
+          delay:
+              _metadataFor(key).refreshInterval ?? const Duration(minutes: 5));
+    } finally {
+      _autoRefreshingKeys.remove(key);
     }
   }
 
@@ -478,14 +768,19 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
       return;
     }
     final selectedProfile = _selectedProfile;
-    if (selectedProfile == null) {
-      _showMessage('Добавьте подписку, чтобы выбрать сервер.');
-      return;
-    }
     try {
       if (_runtime.snapshot.phase == VpnRuntimePhase.running) {
         await _runtime.disconnect();
+        if (mounted) setState(_selectAvailableSubscription);
       } else {
+        if (selectedProfile == null ||
+            !_profiles.contains(selectedProfile) ||
+            !(_subscriptionSets()[_activeSubscriptionKey]
+                    ?.contains(selectedProfile) ??
+                false)) {
+          _showMessage(_emptySubscriptionMessage());
+          return;
+        }
         await _runtime.connect(
           selectedProfile,
           _selectedMode,
@@ -494,13 +789,18 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
           localSocksAuthSettings: _localSocksAuthSettings,
         );
       }
-    } on VpnRuntimeException catch (error) {
-      _showMessage(error.message);
+    } catch (error) {
+      _recordConnectionError(error);
     }
   }
 
   Future<void> _selectProfile(SubscriptionProfile profile) async {
-    if (!_connectionSettingsLoaded) return;
+    if (!_connectionSettingsLoaded ||
+        !_profiles.contains(profile) ||
+        !(_subscriptionSets()[_activeSubscriptionKey]?.contains(profile) ??
+            false)) {
+      return;
+    }
     final phase = _runtime.snapshot.phase;
     if (_switchingServer ||
         phase == VpnRuntimePhase.starting ||
@@ -533,8 +833,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
         globalDnsSettings: _globalDnsSettings,
         localSocksAuthSettings: _localSocksAuthSettings,
       );
-    } on VpnRuntimeException catch (error) {
-      _showMessage(error.message);
+    } catch (error) {
+      _recordConnectionError(error);
     } finally {
       if (mounted) setState(() => _switchingServer = false);
     }
@@ -544,7 +844,6 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     final nextProfiles = _subscriptionSets()[key];
     final phase = _runtime.snapshot.phase;
     if (nextProfiles == null ||
-        nextProfiles.isEmpty ||
         key == _activeSubscriptionKey ||
         _switchingServer ||
         phase == VpnRuntimePhase.starting ||
@@ -553,11 +852,16 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     }
 
     final wasRunning = phase == VpnRuntimePhase.running;
+    if (wasRunning && nextProfiles.isEmpty) {
+      _showMessage('В выбранной подписке нет доступных конфигураций.');
+      return;
+    }
     if (wasRunning && !_connectionSettingsLoaded) {
       _showMessage('Загружаем настройки подключения…');
       return;
     }
-    setState(() => _switchingServer = wasRunning);
+    setState(
+        () => _switchingServer = wasRunning || phase == VpnRuntimePhase.error);
     try {
       if (wasRunning || phase == VpnRuntimePhase.error) {
         await _runtime.disconnect();
@@ -567,14 +871,16 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
           );
         }
       }
-      final profile = nextProfiles.first;
+      final profiles =
+          List<SubscriptionProfile>.of(_subscriptionSets()[key] ?? const []);
+      final profile = profiles.firstOrNull;
       setState(() {
         _activeSubscriptionKey = key;
-        _profiles = nextProfiles;
+        _profiles = profiles;
         _selectedProfile = profile;
         _pingResults.clear();
       });
-      if (wasRunning) {
+      if (wasRunning && profile != null) {
         await _runtime.connect(
           profile,
           _selectedMode,
@@ -583,8 +889,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
           localSocksAuthSettings: _localSocksAuthSettings,
         );
       }
-    } on VpnRuntimeException catch (error) {
-      _showMessage(error.message);
+    } catch (error) {
+      _recordConnectionError(error);
     } finally {
       if (mounted) setState(() => _switchingServer = false);
     }
@@ -593,10 +899,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
   Future<void> _pingProfile(SubscriptionProfile profile) async {
     if (!_pingingProfiles.add(profile)) return;
     setState(() {});
+    final generation = _pingGeneration;
     final result = await _measureProfile(profile);
     if (mounted) {
       setState(() {
-        _pingResults[profile] = result;
+        if (generation == _pingGeneration) _pingResults[profile] = result;
         _pingingProfiles.remove(profile);
       });
     } else {
@@ -610,7 +917,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
         profile: profile,
         mode: _profilePingMode,
         runtime: _runtime,
-        httpTestUri: _connectivityTestUri,
+        httpTestUri: Uri.parse(_httpPingTarget),
       );
     } catch (_) {
       return -1;
@@ -621,6 +928,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     if (mode == _profilePingMode) return;
     setState(() {
       _profilePingMode = mode;
+      _pingGeneration++;
       _pingResults.clear();
     });
     unawaited(_settingsStore.saveProfilePingMode(mode).catchError((_) {}));
@@ -652,13 +960,16 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
       }
     });
 
+    final generation = _pingGeneration;
     var nextIndex = 0;
     Future<void> worker() async {
-      while (nextIndex < profiles.length) {
+      while (nextIndex < profiles.length && generation == _pingGeneration) {
         final profile = profiles[nextIndex++];
         final result = await _measureProfile(profile);
         if (!mounted) return;
-        setState(() => _pingResults[profile] = result);
+        if (generation == _pingGeneration) {
+          setState(() => _pingResults[profile] = result);
+        }
       }
     }
 
@@ -674,6 +985,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
   Future<void> _updateSubscriptions() async {
     final authToken = widget.authToken;
     if (_refreshingSubscriptions ||
+        _loadingExternal ||
+        _autoRefreshingKeys.isNotEmpty ||
         _runtime.snapshot.phase != VpnRuntimePhase.disconnected) {
       return;
     }
@@ -704,6 +1017,16 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
       }
     }
 
+    if (!_externalStoreLoaded) {
+      try {
+        final stored = await _subscriptionStore.readExternalSubscriptions();
+        if (!mounted) return;
+        _externalUrls = SubscriptionStore.withManagedFree(stored);
+        _externalStoreLoaded = true;
+      } catch (_) {
+        // Retry again on the next explicit refresh without replacing saved URLs.
+      }
+    }
     final refreshedExternal = await _fetchExternal(_externalUrls);
     if (!mounted) return;
 
@@ -721,11 +1044,13 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
         _scheduleSubscriptionUpdate('oksana', refreshedPrimaryMetadata);
       } else if (authToken != null) {
         _primarySubscriptionError = primaryError;
+        _scheduleSubscriptionUpdate('oksana', _primaryMetadata,
+            delay: const Duration(minutes: 5));
       }
       _mergeExternalResults(refreshedExternal);
       _scheduleExternalUpdates(refreshedExternal);
       _pingResults.clear();
-      _selectAvailableSubscription(selectPrimaryFirst: true);
+      _selectAvailableSubscription();
       _loadingExternal = false;
       _refreshingSubscriptions = false;
       if (primaryError != null) _subscriptionError = primaryError;
@@ -735,8 +1060,15 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
 
   Future<void> _addExternalSubscription() async {
     final url = _externalUrlController.text.trim();
-    if (url.isEmpty || _externalUrls.contains(url)) return;
-    final urls = [..._externalUrls, url];
+    if (url.isEmpty ||
+        SubscriptionStore.isManagedFree(url) ||
+        _externalUrls.contains(url) ||
+        _loadingExternal ||
+        !_externalStoreLoaded ||
+        _autoRefreshingKeys.isNotEmpty) {
+      return;
+    }
+    final urls = SubscriptionStore.withManagedFree([..._externalUrls, url]);
     setState(() {
       _loadingExternal = true;
       _externalError = null;
@@ -752,9 +1084,6 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
         _externalMetadataByUrl[url] = loaded.metadata;
         _scheduleSubscriptionUpdate('external:$url', loaded.metadata);
         _pingResults.clear();
-        if (_activeSubscriptionKey == null || _primaryProfiles.isEmpty) {
-          _activeSubscriptionKey = 'external:$url';
-        }
         _selectAvailableSubscription();
         _loadingExternal = false;
       });
@@ -776,9 +1105,25 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
   }
 
   Future<void> _removeExternalSubscription(String url) async {
+    if (SubscriptionStore.isManagedFree(url) ||
+        _loadingExternal ||
+        !_externalStoreLoaded ||
+        _autoRefreshingKeys.isNotEmpty) {
+      return;
+    }
     final urls = _externalUrls.where((value) => value != url).toList();
-    await _subscriptionStore.saveExternalSubscriptions(urls);
-    await _refreshAllExternal(urls);
+    setState(() => _loadingExternal = true);
+    try {
+      await _subscriptionStore.saveExternalSubscriptions(urls);
+      if (mounted) await _refreshAllExternal(urls);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _loadingExternal = false;
+          _externalError = 'Не удалось сохранить список подписок.';
+        });
+      }
+    }
   }
 
   Future<void> _logout() async {
@@ -1004,6 +1349,20 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     widget.onThemeModeChanged(mode);
   }
 
+  Future<void> _changeHttpPingTarget(String target) async {
+    final normalized = normalizeHttpPingTarget(target);
+    if (normalized == null) {
+      throw const VpnRuntimeException('Некорректный адрес HTTP-проверки.');
+    }
+    await _settingsStore.saveHttpPingTarget(normalized);
+    if (!mounted) return;
+    setState(() {
+      _httpPingTarget = normalized;
+      _pingGeneration++;
+      _pingResults.clear();
+    });
+  }
+
   void _openSettings() {
     Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
@@ -1014,6 +1373,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
           runtime: _runtime,
           themeMode: _selectedThemeMode,
           onThemeModeChanged: _changeThemeMode,
+          httpPingTarget: _httpPingTarget,
+          onHttpPingTargetChanged: _changeHttpPingTarget,
           supportsTun: _runtime.supports(VpnMode.tun),
           routingSettings: _routingSettings,
           currentRoutingSettings: () => _routingSettings,
@@ -1069,22 +1430,31 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
                   ),
               };
 
+              final header = _buildShellHeader(
+                desktop: isDesktop,
+                settingsEnabled: !isBusy && !_switchingServer,
+              );
               if (isDesktop) {
-                return Row(
-                  children: [
-                    _buildDesktopSidebar(
-                      background: colors.surface,
-                      enabled: !isBusy && !_switchingServer,
-                    ),
-                    Expanded(
-                      child: SafeArea(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
-                          child: content,
+                return SafeArea(
+                  child: Column(
+                    children: [
+                      header,
+                      Expanded(
+                        child: Row(
+                          children: [
+                            _buildDesktopSidebar(background: colors.surface),
+                            Expanded(
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(24, 8, 24, 0),
+                                child: content,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 );
               }
 
@@ -1095,7 +1465,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
                       alignment: Alignment.topCenter,
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 680),
-                        child: content,
+                        child: Column(
+                          children: [header, Expanded(child: content)],
+                        ),
                       ),
                     ),
                   ),
@@ -1170,76 +1542,73 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     );
   }
 
-  Widget _buildDesktopSidebar({
-    required Color background,
-    required bool enabled,
-  }) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+  /// Fixed shared header on the three main tabs, independent of their scroll.
+  Widget _buildShellHeader({
+    required bool desktop,
+    required bool settingsEnabled,
+  }) =>
+      Padding(
+        key: const ValueKey('main-shell-header'),
+        padding:
+            EdgeInsets.fromLTRB(desktop ? 24 : 10, 8, desktop ? 24 : 10, 8),
+        child: Row(
+          children: [
+            Image.asset(
+              'assets/brand/oksana-logo.png',
+              width: 34,
+              height: 34,
+              fit: BoxFit.contain,
+            ),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: BrandWordmark(),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Настройки',
+              onPressed: settingsEnabled ? _openSettings : null,
+              icon: const Icon(Icons.settings_outlined),
+            ),
+          ],
+        ),
+      );
+
+  Widget _buildDesktopSidebar({required Color background}) {
+    final colors = Theme.of(context).colorScheme;
     return Container(
       width: 240,
       decoration: BoxDecoration(
         color: background,
         border: Border(right: BorderSide(color: colors.outlineVariant)),
       ),
-      child: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 22, 16, 20),
-              child: Row(
-                children: [
-                  Image.asset(
-                    'assets/brand/oksana-logo.png',
-                    width: 36,
-                    height: 36,
-                    fit: BoxFit.contain,
-                  ),
-                  const SizedBox(width: 11),
-                  const Flexible(child: BrandWordmark()),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            Expanded(
-              child: Column(
-                children: [
-                  _DesktopNavItem(
-                    icon: Icons.home_outlined,
-                    selectedIcon: Icons.home_rounded,
-                    label: 'Главная',
-                    selected: _selectedTab == 0,
-                    onTap: () => setState(() => _selectedTab = 0),
-                  ),
-                  _DesktopNavItem(
-                    icon: Icons.credit_card_outlined,
-                    selectedIcon: Icons.credit_card_rounded,
-                    label: 'Подписки',
-                    selected: _selectedTab == 1,
-                    onTap: () => setState(() => _selectedTab = 1),
-                  ),
-                  _DesktopNavItem(
-                    icon: Icons.person_outline_rounded,
-                    selectedIcon: Icons.person_rounded,
-                    label: 'Профиль',
-                    selected: _selectedTab == 2,
-                    onTap: () => setState(() => _selectedTab = 2),
-                  ),
-                ],
-              ),
-            ),
-            _DesktopNavItem(
-              icon: Icons.settings_outlined,
-              selectedIcon: Icons.settings_rounded,
-              label: 'Настройки',
-              selected: false,
-              enabled: enabled,
-              onTap: _openSettings,
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 8),
+          _DesktopNavItem(
+            icon: Icons.home_outlined,
+            selectedIcon: Icons.home_rounded,
+            label: 'Главная',
+            selected: _selectedTab == 0,
+            onTap: () => setState(() => _selectedTab = 0),
+          ),
+          _DesktopNavItem(
+            icon: Icons.credit_card_outlined,
+            selectedIcon: Icons.credit_card_rounded,
+            label: 'Подписки',
+            selected: _selectedTab == 1,
+            onTap: () => setState(() => _selectedTab = 1),
+          ),
+          _DesktopNavItem(
+            icon: Icons.person_outline_rounded,
+            selectedIcon: Icons.person_rounded,
+            label: 'Профиль',
+            selected: _selectedTab == 2,
+            onTap: () => setState(() => _selectedTab = 2),
+          ),
+        ],
       ),
     );
   }
@@ -1305,17 +1674,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    if (state.phase == VpnRuntimePhase.error &&
-                        state.errorMessage != null) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        state.errorMessage!,
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.error,
-                        ),
-                      ),
-                    ],
+                    if (_lastDiagnostic != null ||
+                        state.phase == VpnRuntimePhase.error)
+                      _connectionError(state),
                     const SizedBox(height: 8),
                     _desktopSelectedProfileName(theme),
                   ],
@@ -1496,33 +1857,10 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     final theme = Theme.of(context);
     final canConnect = _runtime.supports(_selectedMode);
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 72),
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 72),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Image.asset(
-                'assets/brand/oksana-logo.png',
-                width: 34,
-                height: 34,
-                fit: BoxFit.contain,
-              ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: BrandWordmark(),
-                ),
-              ),
-              IconButton(
-                tooltip: 'Настройки',
-                onPressed: isBusy || _switchingServer ? null : _openSettings,
-                icon: const Icon(Icons.settings_outlined),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: Column(
@@ -1548,6 +1886,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
+                if (_lastDiagnostic != null ||
+                    state.phase == VpnRuntimePhase.error)
+                  _connectionError(state),
                 const SizedBox(height: 8),
                 _desktopSelectedProfileName(theme),
               ],
@@ -1562,16 +1903,6 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
             configurationsEnabled: !isBusy && !_switchingServer && !_pinging,
             isRunning: isRunning,
           ),
-          if (state.phase == VpnRuntimePhase.error &&
-              state.errorMessage != null) ...[
-            const SizedBox(height: 12),
-            Text(
-              state.errorMessage!,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: theme.colorScheme.error),
-            ),
-          ],
         ],
       ),
     );
@@ -1650,8 +1981,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
         if (_profiles.isEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 12, bottom: 4),
-            child: Text(_primarySubscriptionError ??
-                'Выберите подписку с доступными конфигурациями.'),
+            child: Text(_emptySubscriptionMessage()),
           ),
         if (favorites.isNotEmpty) ...[
           Padding(
@@ -1892,9 +2222,10 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     required bool desktop,
   }) {
     final sets = _subscriptionSets();
-    final canModify = canUpdate && !_loadingExternal;
+    final canModify = canUpdate && !_loadingExternal && _externalStoreLoaded;
     return ListView(
-      padding: EdgeInsets.fromLTRB(8, 20, 8, desktop ? 24 : 72),
+      padding: EdgeInsets.fromLTRB(
+          desktop ? 0 : 10, 0, desktop ? 0 : 10, desktop ? 24 : 72),
       children: [
         Row(children: [
           Expanded(
@@ -1905,7 +2236,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
                       ?.copyWith(fontWeight: FontWeight.w800))),
           IconButton(
             tooltip: 'Обновить подписки',
-            onPressed: canModify ? _updateSubscriptions : null,
+            onPressed:
+                canUpdate && !_loadingExternal ? _updateSubscriptions : null,
             icon: _refreshingSubscriptions
                 ? const SizedBox(
                     width: 20,
@@ -1925,7 +2257,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
         for (final entry in sets.entries)
           _subscriptionCard(entry.key, entry.value,
               selected: entry.key == _activeSubscriptionKey,
-              enabled: canModify),
+              enabled: canUpdate),
         if (_subscriptionError != null)
           Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1963,10 +2295,14 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                    Text(metadata.title ?? _subscriptionName(key),
+                    Text(_subscriptionName(key),
                         style: const TextStyle(fontWeight: FontWeight.w700)),
-                    Text(own ? 'Наша подписка' : 'Сторонняя подписка',
-                        style: Theme.of(context).textTheme.bodySmall),
+                    if (!own)
+                      Text(
+                          key == 'external:$freeSubscriptionUrl'
+                              ? 'Встроенная подписка'
+                              : 'Сторонняя подписка',
+                          style: Theme.of(context).textTheme.bodySmall),
                   ])),
               if (selected)
                 Icon(Icons.check_circle_rounded,
@@ -2004,16 +2340,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
   }) {
     final theme = Theme.of(context);
     final metadata = _metadataFor(_activeSubscriptionKey);
-    String subscriptionTitle(String key) {
-      if (key == 'oksana' && widget.authToken != null) {
-        return 'Подписка Oksana VPN';
-      }
-      return _metadataFor(key).title ?? _subscriptionName(key);
-    }
-
     final activeName = _activeSubscriptionKey == null
         ? 'Нет выбранной подписки'
-        : subscriptionTitle(_activeSubscriptionKey!);
+        : _subscriptionName(_activeSubscriptionKey!);
 
     return Card(
       margin: EdgeInsets.zero,
@@ -2391,23 +2720,24 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
                     ?.copyWith(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
             for (var i = 0; i < _externalUrls.length; i++)
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.link_rounded),
-                title: Text(
-                  _externalMetadataByUrl[_externalUrls[i]]?.title ??
-                      'Сторонняя подписка ${i + 1}',
+              if (!SubscriptionStore.isManagedFree(_externalUrls[i]))
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.link_rounded),
+                  title: Text(
+                    _externalMetadataByUrl[_externalUrls[i]]?.title ??
+                        'Сторонняя подписка ${i + 1}',
+                  ),
+                  trailing: IconButton(
+                    tooltip: 'Удалить подписку',
+                    onPressed: !canModify || _loadingExternal
+                        ? null
+                        : () => unawaited(
+                            _removeExternalSubscription(_externalUrls[i])),
+                    icon: const Icon(Icons.delete_outline_rounded),
+                  ),
                 ),
-                trailing: IconButton(
-                  tooltip: 'Удалить подписку',
-                  onPressed: !canModify || _loadingExternal
-                      ? null
-                      : () => unawaited(
-                          _removeExternalSubscription(_externalUrls[i])),
-                  icon: const Icon(Icons.delete_outline_rounded),
-                ),
-              ),
             TextField(
               controller: _externalUrlController,
               enabled: canModify && !_loadingExternal,
@@ -2459,7 +2789,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
     final colors = theme.colorScheme;
 
     return ListView(
-      padding: EdgeInsets.fromLTRB(8, 20, 8, desktop ? 24 : 72),
+      padding: EdgeInsets.fromLTRB(
+          desktop ? 0 : 10, 0, desktop ? 0 : 10, desktop ? 24 : 72),
       children: [
         if (widget.authToken != null)
           Card(
@@ -2858,7 +3189,6 @@ class _DesktopNavItem extends StatefulWidget {
     required this.selectedIcon,
     required this.label,
     required this.selected,
-    this.enabled = true,
     required this.onTap,
   });
 
@@ -2866,7 +3196,6 @@ class _DesktopNavItem extends StatefulWidget {
   final IconData selectedIcon;
   final String label;
   final bool selected;
-  final bool enabled;
   final VoidCallback onTap;
 
   @override
@@ -2879,30 +3208,23 @@ class _DesktopNavItemState extends State<_DesktopNavItem> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final foreground = !widget.enabled
-        ? colors.onSurface.withValues(alpha: .38)
-        : widget.selected
-            ? colors.onPrimaryContainer
-            : colors.onSurface;
+    final foreground =
+        widget.selected ? colors.onPrimaryContainer : colors.onSurface;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
       child: MouseRegion(
-        onEnter: (_) {
-          if (widget.enabled) setState(() => _hovered = true);
-        },
+        onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: Material(
           color: widget.selected
               ? colors.primaryContainer
-              : widget.enabled && _hovered
+              : _hovered
                   ? colors.onSurface.withValues(alpha: .07)
                   : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
           child: InkWell(
-            onTap: widget.enabled ? widget.onTap : null,
-            mouseCursor: widget.enabled
-                ? SystemMouseCursors.click
-                : SystemMouseCursors.basic,
+            onTap: widget.onTap,
+            mouseCursor: SystemMouseCursors.click,
             borderRadius: BorderRadius.circular(12),
             child: Semantics(
               button: true,
@@ -3197,14 +3519,18 @@ class _ServerOption extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    PlatformEmojiText(
-                      value: title,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight:
-                            selected ? FontWeight.w700 : FontWeight.w500,
+                    Semantics(
+                      selected: selected,
+                      value: connected ? 'Подключён' : null,
+                      child: PlatformEmojiText(
+                        value: title,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight:
+                              selected ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
                       ),
-                      overflow: TextOverflow.ellipsis,
-                      maxLines: 1,
                     ),
                     if (profile.description != null)
                       Text(profile.description!,
@@ -3213,17 +3539,6 @@ class _ServerOption extends StatelessWidget {
                   ],
                 ),
               ),
-              if (connected)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Text(
-                    'Подключён',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: const Color(0xFF16A36A),
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
               if (!pinging && pingMs != null)
                 Padding(
                   padding: const EdgeInsets.only(right: 4),

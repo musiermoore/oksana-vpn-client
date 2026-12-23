@@ -13,6 +13,7 @@ import '../services/xray_dns_configuration.dart';
 import '../services/xray_global_dns_configuration.dart';
 import '../services/xray_routing_configuration.dart';
 import 'vpn_runtime.dart';
+import 'vpn_diagnostic.dart';
 
 /// Windows TUN is provided by Xray's native Wintun inbound. A small elevated
 /// companion owns Xray so that routes and DNS are reverted when it exits.
@@ -24,6 +25,7 @@ class WindowsTunRuntime implements VpnRuntime {
   Timer? _statusTimer;
   VpnRuntimePhase _phase = VpnRuntimePhase.disconnected;
   String? _errorMessage;
+  VpnDiagnostic? _diagnostic;
   bool _disposed = false;
   bool _requestInProgress = false;
   Future<void> _requestTail = Future<void>.value();
@@ -36,6 +38,7 @@ class WindowsTunRuntime implements VpnRuntime {
   VpnRuntimeSnapshot get snapshot => VpnRuntimeSnapshot(
         phase: _phase,
         errorMessage: _errorMessage,
+        diagnostic: _diagnostic,
       );
 
   @override
@@ -67,15 +70,18 @@ class WindowsTunRuntime implements VpnRuntime {
 
     _setPhase(VpnRuntimePhase.starting);
     _publish();
+    var stage = 'prepare_config';
     try {
       final configuration = _prepareConfiguration(
         profile,
         routingSettings,
         globalDnsSettings,
       );
+      stage = 'geodata';
       final geoData = routingSettings.enabled
           ? await RoutingGeoDataLoader.download(routingSettings.activeTemplate)
           : const <String, List<int>>{};
+      stage = 'service_start';
       final response = await _request({
         'command': 'start',
         'configuration': jsonEncode(configuration),
@@ -87,12 +93,16 @@ class WindowsTunRuntime implements VpnRuntime {
       _applyState(response['state'] as String? ?? 'running');
       _startStatusPolling();
     } on PlatformException catch (error) {
+      _diagnostic = VpnDiagnostic.fromError(error, stage: stage);
       _fail(_safePlatformError(error));
       throw VpnRuntimeException(_errorMessage!);
     } on VpnRuntimeException catch (error) {
+      _diagnostic =
+          error.diagnostic ?? VpnDiagnostic.fromError(error, stage: stage);
       _fail(error.message);
       rethrow;
-    } on Object {
+    } catch (error) {
+      _diagnostic = VpnDiagnostic.fromError(error, stage: stage);
       _fail(
           'Не удалось подготовить TUN-туннель. Проверьте профиль и соединение.');
       throw VpnRuntimeException(_errorMessage!);
@@ -282,9 +292,14 @@ class WindowsTunRuntime implements VpnRuntime {
           .invokeMapMethod<String, dynamic>('request', request)
           .timeout(const Duration(seconds: 45));
       if (response == null || response['ok'] != true) {
-        throw VpnRuntimeException(
-          response?['error'] as String? ?? 'Служба TUN отклонила команду.',
-        );
+        final diagnostic = VpnDiagnostic.fromNativeMessage(
+            response?['error'] as String? ?? 'VPN-служба отклонила команду.',
+            stage: request['command'] == 'start'
+                ? 'service_start'
+                : request['command'] == 'stop'
+                    ? 'service_stop'
+                    : 'status');
+        throw VpnRuntimeException(diagnostic.summary, diagnostic: diagnostic);
       }
       return response;
     } on TimeoutException {
@@ -333,6 +348,7 @@ class WindowsTunRuntime implements VpnRuntime {
       _statusTimer = null;
     }
     _errorMessage = null;
+    _diagnostic = null;
     _publish();
   }
 
@@ -356,6 +372,7 @@ class WindowsTunRuntime implements VpnRuntime {
     if (phase == VpnRuntimePhase.running ||
         phase == VpnRuntimePhase.disconnected) {
       _errorMessage = null;
+      _diagnostic = null;
     }
   }
 

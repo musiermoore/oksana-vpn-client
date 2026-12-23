@@ -8,6 +8,8 @@ import '../models/subscription_profile.dart';
 import '../services/auth_api.dart';
 import '../services/auth_store.dart';
 import '../services/subscription_api.dart';
+import '../services/subscription_store.dart';
+import '../vpn/vpn_runtime.dart';
 import '../widgets/brand_header.dart';
 import 'vpn_home_screen.dart';
 
@@ -16,10 +18,18 @@ class SubscriptionScreen extends StatefulWidget {
     super.key,
     required this.themeMode,
     required this.onThemeModeChanged,
+    this.authStore = const AuthStore(),
+    this.guestRuntime,
+    this.guestSubscriptionApi,
+    this.guestSubscriptionStore = const SubscriptionStore(),
   });
 
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+  final AuthStore authStore;
+  final VpnRuntime? guestRuntime;
+  final SubscriptionApi? guestSubscriptionApi;
+  final SubscriptionStore guestSubscriptionStore;
 
   @override
   State<SubscriptionScreen> createState() => _SubscriptionScreenState();
@@ -31,7 +41,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   final _passwordController = TextEditingController();
   final _authApi = AuthApi();
   final _api = SubscriptionApi();
-  final _authStore = const AuthStore();
+  AuthStore get _authStore => widget.authStore;
   bool _restoring = true;
   bool _loading = false;
   bool _showPassword = false;
@@ -63,6 +73,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             // Secure storage may be temporarily unavailable.
           }
         }
+        if (!mounted) return;
         setState(() {
           _restoring = false;
           _loading = false;
@@ -131,7 +142,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     try {
       final opened = await _deepLinkChannel.invokeMethod<bool>(
         'openTelegramLogin',
-        'https://public.oksana1984.ru/login?desktop=1',
+        'https://oksana1984.ru/login?desktop=1',
       );
       if (opened != true) {
         throw PlatformException(code: 'browser_unavailable');
@@ -153,6 +164,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           profiles: [],
           accountName: '',
           initialTab: 0,
+          runtime: widget.guestRuntime,
+          subscriptionApi: widget.guestSubscriptionApi,
+          subscriptionStore: widget.guestSubscriptionStore,
           themeMode: widget.themeMode,
           onThemeModeChanged: widget.onThemeModeChanged,
         ),
@@ -314,13 +328,17 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                                   ? 'Открываем Telegram-вход…'
                                   : 'Войти через Telegram'),
                             ),
+                            const SizedBox(height: 16),
+                            const Text('Нет доступа в Telegram?',
+                                textAlign: TextAlign.center),
                             const SizedBox(height: 8),
                             TextButton.icon(
                               onPressed: _loading || _openingTelegram
                                   ? null
-                                  : _openSubscriptionsWithoutLogin,
+                                  : () => _openSubscriptionsWithoutLogin(),
                               icon: const Icon(Icons.person_off_outlined),
-                              label: const Text('Открыть подписки без входа'),
+                              label: const Text(
+                                  'Открыть бесплатную подписку без входа'),
                             ),
                           ],
                         ),

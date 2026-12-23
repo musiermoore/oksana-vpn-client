@@ -1,31 +1,52 @@
 import 'dart:convert';
 
 import 'secure_app_state_store.dart';
+import 'subscription_api.dart';
 
 class SubscriptionStore {
   const SubscriptionStore();
 
   static const _externalSubscriptionsKey = 'external_subscriptions';
   static const _favoriteProfilesKey = 'favorite_subscription_profiles';
+
+  /// Free is a built-in source, not a removable user import.
+  static bool isManagedFree(String value) {
+    final uri = Uri.tryParse(value.trim());
+    final free = Uri.parse(freeSubscriptionUrl);
+    return uri != null &&
+        uri.scheme == free.scheme &&
+        uri.host == free.host &&
+        uri.port == free.port &&
+        uri.userInfo.isEmpty &&
+        (uri.path == free.path || uri.path == '${free.path}/') &&
+        !uri.hasQuery &&
+        !uri.hasFragment;
+  }
+
+  static List<String> withManagedFree(Iterable<String> urls) => [
+        ...urls
+            .map((url) => url.trim())
+            .where((url) => url.isNotEmpty && !isManagedFree(url))
+            .toSet(),
+        freeSubscriptionUrl,
+      ];
+
   Future<List<String>> readExternalSubscriptions() async {
     final value = await SecureAppStateStore.read(_externalSubscriptionsKey);
-    if (value == null || value.isEmpty) return const [];
+    if (value == null || value.isEmpty) return withManagedFree(const []);
     try {
       final decoded = jsonDecode(value);
-      if (decoded is! List) return const [];
-      return decoded.whereType<String>().toList(growable: true);
+      if (decoded is! List) return withManagedFree(const []);
+      return withManagedFree(decoded.whereType<String>());
     } on FormatException {
-      return const [];
+      return withManagedFree(const []);
     }
   }
 
   Future<void> saveExternalSubscriptions(List<String> urls) =>
       SecureAppStateStore.write(
         _externalSubscriptionsKey,
-        jsonEncode(urls
-            .map((url) => url.trim())
-            .where((url) => url.isNotEmpty)
-            .toList()),
+        jsonEncode(withManagedFree(urls)),
       );
 
   Future<Map<String, Set<String>>> readFavoriteProfiles() async {
