@@ -1,0 +1,27 @@
+name: Refresh public download page
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    if: github.repository == 'musiermoore/oksana-vpn-client' && github.actor == github.repository_owner && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || startsWith(github.event.release.tag_name, 'macos-v'))
+    runs-on: ubuntu-latest
+    concurrency:
+      group: oksana-update-feed-publication
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - run: python3 scripts/refresh-download-catalog.py --apply

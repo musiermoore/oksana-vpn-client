@@ -131,3 +131,6 @@ if [[ "$eligible" == true ]]; then
     [[ "$(git ls-remote --heads origin refs/heads/update-feed | cut -f1)" == "$(git -C "$tmp/feed-tree" rev-parse HEAD)" ]]
   fi
 fi
+
+# Catalog contains links only; it is deliberately not the trusted update feed.
+python3 scripts/refresh-download-catalog.py --apply

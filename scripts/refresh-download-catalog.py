@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Maintain the public stable download index. Never upload installers or update feeds."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+REPO = 'musiermoore/oksana-vpn-client'
+BASE = f'https://github.com/{REPO}/releases'
+MARKER = 'oksana-download-catalog-v1'
+LEGACY_MAC_HASH = '7ef7b9712606bb38160887d38a49b43d7ae6e1610ff997a5e832d6b065e019b9'
+LEGACY_WINDOWS_HASH = 'e6a928273d1d5eab33614561b0a1abf148d9f249dd9984733d3204912892ab9b'
+NAMES = {'android':'oksana-vpn-android.apk', 'windows':'oksana-vpn-windows-x64-setup.exe',
+         'windows_manual':'oksana-vpn-windows-x64-UNSIGNED-bootstrap.exe', 'macos':'oksana-vpn-macos-arm64.dmg'}
+VERSION = r'(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})'
+
+
+def parts(version):
+    m = re.fullmatch(VERSION, version)
+    if not m: raise ValueError(f'Invalid version: {version}')
+    return tuple(map(int,m.groups()))
+
+
+def build_number(version):
+    a,b,c = parts(version)
+    return a*1000000+b*1000+c+1
+
+
+def gh(*args):
+    return subprocess.check_output(['gh', *args], stderr=subprocess.PIPE)
+
+
+def api(*args):
+    return json.loads(gh('api', *args))
+
+
+def asset_metadata(release, name):
+    assets = [a for a in release.get('assets',[]) if a['name']==name]
+    if not assets: return None
+    if len(assets)!=1: raise ValueError('Ambiguous asset name')
+    a=assets[0]; digest=a.get('digest','') or ''; url=f"{BASE}/download/{release['tag_name']}/{name}"
+    if (a.get('state')!='uploaded' or type(a.get('size')) is not int or not 0<a['size']<=600*1024*1024 or
+        not re.fullmatch(r'sha256:[a-f0-9]{64}',digest) or a.get('browser_download_url')!=url):
+        raise ValueError(f'Unverified asset metadata: {name}')
+    return {'name':name,'url':url,'size':a['size'],'sha256':digest.removeprefix('sha256:')}
+
+
+def read_json_asset(release,name):
+    a=asset_metadata(release,name)
+    if a is None or a['size']>65536: return None
+    data=gh('release','download',release['tag_name'],'--repo',REPO,'--pattern',name,'--output','-')
+    if len(data)!=a['size'] or hashlib.sha256(data).hexdigest()!=a['sha256']:
+        raise ValueError(f'Metadata digest mismatch: {name}')
+    return json.loads(data)
+
+
+def signed_candidate(release, platform, version, reader):
+    a=asset_metadata(release,NAMES[platform])
+    if a is None: return None
+    m=reader(release,'manifest.json')
+    if not isinstance(m,dict) or m.get('schema')!=1 or not isinstance(m.get('releases'),list): return None
+    rows=[r for r in m['releases'] if isinstance(r,dict) and r.get('platform')==platform]
+    if len(rows)!=1: return None
+    r=rows[0]; arch,fmt=('universal','apk') if platform=='android' else ('x64','installer-exe')
+    if not (r.get('version')==version and r.get('build')==build_number(version) and r.get('arch')==arch and r.get('format')==fmt and all(r.get(k)==a[k] for k in ('url','size','sha256'))):
+        raise ValueError(f'Release manifest disagrees with {platform} asset')
+    return {'platform':platform,'version':version,'tag':release['tag_name'],'mode':'signed',**a}
+
+
+def catalog_candidates(releases, reader=read_json_asset):
+    candidates=[]
+    for r in releases:
+        if r.get('draft') or r.get('prerelease'): continue
+        tag=r['tag_name']
+        match=re.fullmatch('v'+VERSION,tag)
+        windows=re.fullmatch('windows-v'+VERSION,tag)
+        mac=re.fullmatch('macos-v'+VERSION,tag)
+        if not (match or windows or mac): continue
+        version='.'.join((match or windows or mac).groups())
+        if match:
+            android=signed_candidate(r,'android',version,reader)
+            if android: candidates.append(android)
+            # Exact independently reviewed legacy bootstrap/DMG, attached to combined v0.2.1.
+            if tag=='v0.2.1':
+                legacy_win=asset_metadata(r,NAMES['windows_manual'])
+                if legacy_win and legacy_win['sha256']==LEGACY_WINDOWS_HASH:
+                    candidates.append({'platform':'windows','version':version,'tag':tag,'mode':'unsigned-manual',**legacy_win})
+                legacy_mac=asset_metadata(r,NAMES['macos'])
+                if legacy_mac and legacy_mac['sha256']==LEGACY_MAC_HASH:
+                    candidates.append({'platform':'macos','version':version,'tag':tag,'mode':'macos-manual',**legacy_mac})
+        if windows:
+            signed=signed_candidate(r,'windows',version,reader)
+            if signed: candidates.append(signed)
+            else:
+                a=asset_metadata(r,NAMES['windows_manual'])
+                if a and 'unsigned' in (r.get('body') or '').lower() and 'manual installation only' in (r.get('body') or '').lower():
+                    candidates.append({'platform':'windows','version':version,'tag':tag,'mode':'unsigned-manual',**a})
+        if mac:
+            a=asset_metadata(r,NAMES['macos'])
+            if a:
+                meta=reader(r,'macos-download.json')
+                # Local verification descriptor, not a trusted update manifest.
+                if (isinstance(meta,dict) and meta.get('schema')==1 and meta.get('version')==version and
+                    meta.get('build')==build_number(version) and meta.get('arch')=='arm64' and
+                    meta.get('manual_only') is True and meta.get('signing')=='adhoc-not-notarized' and meta.get('filename')==a['name'] and
+                    meta.get('size')==a['size'] and meta.get('sha256')==a['sha256']):
+                    candidates.append({'platform':'macos','version':version,'tag':tag,'mode':'macos-manual',**a})
+    return candidates
+
+
+def choose(candidates, previous=()):
+    selected={}
+    for row in candidates:
+        p=row['platform']; current=selected.get(p)
+        if current is None or parts(row['version'])>parts(current['version']): selected[p]=row
+        elif row['version']==current['version'] and row['sha256']!=current['sha256']:
+            raise ValueError(f'Ambiguous {p} version; refusing to replace same version with different bytes')
+    # Never silently downgrade or replace a catalog entry with different bytes.
+    for old in previous:
+        new=selected.get(old['platform'])
+        if not new or parts(new['version'])<parts(old['version']) or (new['version']==old['version'] and new['sha256']!=old['sha256']):
+            raise ValueError('Catalog would lose or downgrade a previous verified platform; review manually')
+    return [selected[p] for p in ('android','windows','macos') if p in selected]
+
+
+def render(rows):
+    names={'android':'Android 8+ (ARM64 / ARM32 / x86_64)','windows':'Windows x64','macos':'macOS Apple Silicon (ARM64)'}
+    descriptions={'signed':'Подписан; обновление поддерживается','unsigned-manual':'**Без подписи. Только ручная установка**','macos-manual':'Ad-hoc; не нотарифицирован. Ручная установка'}
+    lines=['## Скачать Oksana VPN Client','','Всегда используйте эту страницу, чтобы выбрать последнюю доступную версию для своего устройства. Каждая платформа обновляется независимо.','','| Платформа | Версия | Размер | Скачать | Подпись / установка |','| --- | --- | ---: | --- | --- |']
+    for r in rows:
+        lines.append(f"| {names[r['platform']]} | {r['version']} | {r['size']/1024/1024:.1f} МиБ | [Скачать]({r['url']}) | {descriptions[r['mode']]} |")
+    lines += ['', 'Архивы **Source code** ниже — исходный код, а не установщики. Используйте ссылки из таблицы.', '', 'Windows без подписи и macOS без нотарификации могут вызвать системное предупреждение. Не обходите предупреждение, если не доверяете источнику.', '', '### SHA-256 файлов', '']
+    for r in rows: lines.append(f"- {r['platform']} {r['version']}: `{r['sha256']}`")
+    lines += ['',f'<!-- {MARKER}',json.dumps(rows,ensure_ascii=False,separators=(',',':')),'-->','']
+    return '\n'.join(lines)
+
+
+def previous_rows(body):
+    m=re.search(r'<!-- '+MARKER+r'\n(.*?)\n-->',body or '',re.S)
+    if not m: raise ValueError('Existing latest release is not a managed download catalog; refusing to overwrite')
+    rows=json.loads(m[1]);
+    if not isinstance(rows,list): raise ValueError('Invalid existing catalog')
+    return rows
+
+
+def legacy_pointer():
+    release=api(f'repos/{REPO}/releases/latest')
+    if release.get('draft') or release.get('prerelease') or not re.fullmatch('v'+VERSION,release['tag_name']):
+        raise ValueError('GitHub Latest must remain a stable plain Android tag')
+    manifest=asset_metadata(release,'manifest.json')
+    if not manifest or not signed_candidate(release,'android',release['tag_name'][1:],read_json_asset):
+        raise ValueError('Legacy Android Latest manifest unavailable or invalid')
+    return release['tag_name'],manifest['sha256']
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--apply',action='store_true',help='Create or edit public download page'); args=p.parse_args()
+    pointer=legacy_pointer()
+    releases=[r for page in api(f'repos/{REPO}/releases?per_page=100','--paginate','--slurp') for r in page]
+    existing=next((r for r in releases if r['tag_name']=='latest'),None)
+    if existing and existing.get('assets'): raise ValueError('Managed catalog may not contain installer assets')
+    prior=previous_rows(existing['body']) if existing else []
+    rows=choose(catalog_candidates(releases),prior)
+    if not rows or 'android' not in {r['platform'] for r in rows}: raise ValueError('Catalog has no verified Android release')
+    body=render(rows)
+    if not args.apply:
+        print(body); return
+    with tempfile.TemporaryDirectory() as temp:
+        notes=Path(temp)/'notes.md'; notes.write_text(body,encoding='utf-8')
+        if not existing:
+            head=api(f'repos/{REPO}/git/ref/heads/main')['object']['sha']
+            gh('release','create','latest','--repo',REPO,'--target',head,'--title','Latest downloads','--notes-file',str(notes),'--draft','--latest=false')
+        # Never elect this index as GitHub's Latest; legacy Android must retain its manifest.
+        gh('release','edit','latest','--repo',REPO,'--title','Latest downloads','--notes-file',str(notes),'--draft=false','--latest=false')
+    page=api(f'repos/{REPO}/releases/tags/latest')
+    if page.get('draft') or page.get('assets') or previous_rows(page['body'])!=rows or legacy_pointer()!=pointer:
+        raise ValueError('Catalog publication or unchanged legacy Latest verification failed')
+    print(f'Published {BASE}/tag/latest; GitHub Latest unchanged: {pointer[0]}')
+    print('Linked:', ', '.join(f"{r['platform']} {r['version']} ({r['mode']})" for r in rows))
+
+
+if __name__=='__main__': main()

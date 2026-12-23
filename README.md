@@ -2,6 +2,10 @@
 
 Flutter-клиент для macOS ARM64, Windows x64 и Android 8+. VPN работает на Xray-core. Веб-приложение и Telegram Mini App находятся отдельно в `../oksana-vpn-ui`; серверная часть и админка не входят в этот репозиторий. Linux, iOS и Windows ARM64 пока не поддерживаются.
 
+## Скачать
+
+[Актуальные версии Android, Windows и macOS](https://github.com/musiermoore/oksana-vpn-client/releases/tag/latest) — одна постоянная страница со ссылками на установщики.
+
 ## Лицензия и подпись
 
 Исходный код и документация самого Oksana VPN Client распространяются по [MIT](LICENSE). Включаемые Xray, libXray, Wintun, geodata и иные зависимости остаются на собственных лицензиях: [уведомления третьих сторон](THIRD_PARTY_NOTICES.md). Сервер, админка, веб-клиент и права на чужие товарные знаки не входят в область этой лицензии.
