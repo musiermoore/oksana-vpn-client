@@ -28,6 +28,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       manifest_url: ${{ steps.version.outputs.manifest_url }}
       asset_base: ${{ steps.version.outputs.asset_base }}
+      windows_mode: ${{ steps.version.outputs.windows_mode }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,6 +36,8 @@ jobs:
           persist-credentials: false
       - name: Validate release source and exact pubspec version
         id: version
+        env:
+          UNSIGNED_WINDOWS_TAG: ${{ vars.OKSANA_WINDOWS_UNSIGNED_MANUAL_TAG }}
         shell: bash
         run: |
           set -euo pipefail
@@ -53,9 +56,12 @@ jobs:
           if os.environ['GITHUB_REF_TYPE'] == 'tag' and os.environ['GITHUB_REF_NAME'] != tag:
               raise SystemExit(f'Tag must exactly match pubspec: {tag}')
           base = 'https://github.com/musiermoore/oksana-vpn-client/releases'
+          # Explicit *version-specific* owner opt-in: never automatic fallback.
+          mode = 'unsigned-manual' if os.environ.get('UNSIGNED_WINDOWS_TAG') == tag else 'signed'
+          print(f'Windows release mode: {mode}')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               for key, value in {'version':name, 'build':build, 'tag':tag,
-                  'manifest_url':f'{base}/latest/download/manifest.json',
+                  'windows_mode':mode, 'manifest_url':f'{base}/latest/download/manifest.json',
                   'asset_base':f'{base}/download/{tag}'}.items():
                   print(f'{key}={value}', file=out)
           PYCODE
@@ -139,6 +145,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-flutter
       - name: Preflight signing configuration
+        if: needs.prepare.outputs.windows_mode == 'signed'
         shell: pwsh
         env:
           SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -156,7 +163,8 @@ jobs:
           } elseif ($env:WINDOWS_SIGNING_PROVIDER -eq 'pfx') {
             if (-not $env:PFX_BASE64 -or -not $env:PFX_PASSWORD -or -not $env:TIMESTAMP_URL) { throw 'PFX release signing is not configured.' }
           } else { throw 'Unsupported Windows signing provider; unsigned releases are not allowed.' }
-      - name: Build Windows installer
+      - name: Build signed-path Windows installer
+        if: needs.prepare.outputs.windows_mode == 'signed'
         shell: pwsh
         run: |
           if (-not $env:OKSANA_UPDATE_MANIFEST_URL -or $env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256 -notmatch '^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64}){0,3}$') {
@@ -177,7 +185,7 @@ jobs:
           }
           ./scripts/build-windows.ps1 -Architecture x64 -Installer
       - name: Upload unsigned installer for SignPath
-        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        if: needs.prepare.outputs.windows_mode == 'signed' && env.WINDOWS_SIGNING_PROVIDER == 'signpath'
         id: unsigned-installer
         uses: actions/upload-artifact@v4
         with:
@@ -186,7 +194,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Request SignPath release signature (manual SignPath approval required)
-        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        if: needs.prepare.outputs.windows_mode == 'signed' && env.WINDOWS_SIGNING_PROVIDER == 'signpath'
         uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -201,7 +209,7 @@ jobs:
           parameters: |
             version: ${{ toJSON(format('{0}+{1}', needs.prepare.outputs.version, needs.prepare.outputs.build)) }}
       - name: Sign installer with PFX (alternative provider)
-        if: env.WINDOWS_SIGNING_PROVIDER == 'pfx'
+        if: needs.prepare.outputs.windows_mode == 'signed' && env.WINDOWS_SIGNING_PROVIDER == 'pfx'
         shell: pwsh
         env:
           PFX_BASE64: ${{ secrets.OKSANA_WINDOWS_SIGNER_PFX_BASE64 }}
@@ -222,6 +230,7 @@ jobs:
             Remove-Item $path -ErrorAction SilentlyContinue -Force
           }
       - name: Verify signed installer identity, pinned leaf signer and full version
+        if: needs.prepare.outputs.windows_mode == 'signed'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -242,9 +251,25 @@ jobs:
           New-Item -ItemType Directory -Force build/update-distribution | Out-Null
           Copy-Item $installer build/update-distribution/oksana-vpn-windows-x64-setup.exe
       - uses: actions/upload-artifact@v4
+        if: needs.prepare.outputs.windows_mode == 'signed'
         with:
           name: oksana-windows-signed-update
           path: build/update-distribution/oksana-vpn-windows-x64-setup.exe
+          if-no-files-found: error
+      - name: Build explicit manual-only UNSIGNED Windows installer
+        if: needs.prepare.outputs.windows_mode == 'unsigned-manual'
+        shell: pwsh
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter dependency setup failed.' }
+          flutter test --no-pub test/windows_update_handoff_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed.' }
+          ./scripts/build-windows-unsigned.ps1 -OutputDirectory build/update-distribution
+      - uses: actions/upload-artifact@v4
+        if: needs.prepare.outputs.windows_mode == 'unsigned-manual'
+        with:
+          name: oksana-windows-manual-release
+          path: build/update-distribution/oksana-vpn-windows-x64-UNSIGNED-bootstrap.exe
           if-no-files-found: error
 
   macos:
@@ -294,18 +319,40 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: 'oksana-*-update'
-          merge-multiple: true
+          name: oksana-android-signed-update
           path: release-assets
-      - name: Generate one immutable manifest from exactly the three verified installers
+      - uses: actions/download-artifact@v4
+        with:
+          name: oksana-macos-arm64-update
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.prepare.outputs.windows_mode == 'signed' && 'oksana-windows-signed-update' || 'oksana-windows-manual-release' }}
+          path: release-assets
+      - name: Generate one immutable manifest from only trusted update assets
+        env:
+          WINDOWS_MODE: ${{ needs.prepare.outputs.windows_mode }}
         run: |
           set -euo pipefail
           test "$(find release-assets -maxdepth 1 -type f | wc -l | tr -d ' ')" = 3
-          python3 scripts/generate-update-manifest.py --manifest-url "$MANIFEST_URL" \
-            --asset android universal apk release-assets/oksana-vpn-android.apk "$ASSET_BASE/oksana-vpn-android.apk" \
-            --asset windows x64 installer-exe release-assets/oksana-vpn-windows-x64-setup.exe "$ASSET_BASE/oksana-vpn-windows-x64-setup.exe" \
-            --asset macos arm64 dmg release-assets/oksana-vpn-macos-arm64.dmg "$ASSET_BASE/oksana-vpn-macos-arm64.dmg" \
-            --output release-assets/manifest.json
+          args=(--manifest-url "$MANIFEST_URL"
+            --asset android universal apk release-assets/oksana-vpn-android.apk "$ASSET_BASE/oksana-vpn-android.apk"
+            --asset macos arm64 dmg release-assets/oksana-vpn-macos-arm64.dmg "$ASSET_BASE/oksana-vpn-macos-arm64.dmg")
+          if [[ "$WINDOWS_MODE" == signed ]]; then
+            test -f release-assets/oksana-vpn-windows-x64-setup.exe
+            args+=(--asset windows x64 installer-exe release-assets/oksana-vpn-windows-x64-setup.exe "$ASSET_BASE/oksana-vpn-windows-x64-setup.exe")
+          elif [[ "$WINDOWS_MODE" == unsigned-manual ]]; then
+            test -f release-assets/oksana-vpn-windows-x64-UNSIGNED-bootstrap.exe
+            test ! -e release-assets/oksana-vpn-windows-x64-setup.exe
+          else
+            echo 'Unexpected Windows distribution mode.' >&2; exit 1
+          fi
+          python3 scripts/generate-update-manifest.py "${args[@]}" --output release-assets/manifest.json
+          if [[ "$WINDOWS_MODE" == signed ]]; then
+            jq -e '([.releases[].platform]|sort) == ["android","macos","windows"]' release-assets/manifest.json
+          else
+            jq -e '([.releases[].platform]|sort) == ["android","macos"]' release-assets/manifest.json
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: oksana-client-release
@@ -321,6 +368,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.prepare.outputs.tag }}
+      WINDOWS_MODE: ${{ needs.prepare.outputs.windows_mode }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -349,7 +397,34 @@ jobs:
           # Draft first: latest remains unchanged until all assets are uploaded.
           args=("$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Oksana VPN $TAG" --draft)
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--verify-tag); fi
-          gh release create "${args[@]}" --notes 'Android universal, Windows x64, macOS ARM64. macOS DMG is ad-hoc signed, not notarized.' \
-            release-assets/oksana-vpn-android.apk release-assets/oksana-vpn-windows-x64-setup.exe \
+          notes='Android universal APK (release-signed); macOS ARM64 DMG (ad-hoc signed, not notarized).'
+          if [[ "$WINDOWS_MODE" == signed ]]; then
+            windows_file=oksana-vpn-windows-x64-setup.exe
+            notes+=$'\nWindows x64 installer is Authenticode-signed.'
+          elif [[ "$WINDOWS_MODE" == unsigned-manual ]]; then
+            windows_file=oksana-vpn-windows-x64-UNSIGNED-bootstrap.exe
+            notes+=$'\n**Windows x64 installer is UNSIGNED — manual installation only. Windows auto-update is disabled and the installer is not in the update manifest. A manual signed upgrade will be required after signing is available. Do not bypass system warnings if you do not trust the source.**'
+          else
+            echo 'Unexpected Windows distribution mode.' >&2; exit 1
+          fi
+          gh release create "${args[@]}" --notes "$notes" \
+            release-assets/oksana-vpn-android.apk "release-assets/$windows_file" \
             release-assets/oksana-vpn-macos-arm64.dmg release-assets/manifest.json
+          # Check the draft's exact four uploaded assets and their server-reported digest/size.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > "$RUNNER_TEMP/release.json"
+          python3 - "$RUNNER_TEMP/release.json" "$windows_file" <<'PYCODE'
+          import hashlib, json, pathlib, sys
+          release = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          assert release['isDraft'] is True
+          expected = {'oksana-vpn-android.apk', sys.argv[2], 'oksana-vpn-macos-arm64.dmg', 'manifest.json'}
+          assert len(release['assets']) == 4 and {a['name'] for a in release['assets']} == expected
+          for asset in release['assets']:
+              path = pathlib.Path('release-assets') / asset['name']
+              assert asset['state'] == 'uploaded' and asset['size'] == path.stat().st_size
+              h = hashlib.sha256()
+              with path.open('rb') as f:
+                  for block in iter(lambda: f.read(1024 * 1024), b''):
+                      h.update(block)
+              assert asset['digest'] == 'sha256:' + h.hexdigest(), asset['name']
+          PYCODE
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

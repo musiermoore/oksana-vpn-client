@@ -74,6 +74,31 @@ void main() {
         'https://updates.example.test/releases/app.apk');
   });
 
+  test('manual-only Windows release is safely omitted from the update feed',
+      () {
+    const windows =
+        AppUpdateTarget('windows', 'x64', AppReleaseVersion(0, 2, 0, 2001));
+    const macos =
+        AppUpdateTarget('macos', 'arm64', AppReleaseVersion(0, 2, 0, 2001));
+    final manifest = _manifest([
+      _asset(arch: 'universal', version: '0.2.1', build: 2002),
+      _asset(
+          platform: 'macos',
+          arch: 'arm64',
+          format: 'dmg',
+          version: '0.2.1',
+          build: 2002,
+          url: 'app.dmg'),
+    ]);
+    expect(selectAppUpdateRelease(manifest, _origin, windows), isNull);
+    expect(
+        selectAppUpdateRelease(manifest, _origin, _target)?.version.toString(),
+        '0.2.1+2002');
+    expect(selectAppUpdateRelease(manifest, _origin, macos)?.version.toString(),
+        '0.2.1+2002');
+    expect(AppUpdateService(manifestUrl: '').configured, isFalse);
+  });
+
   test('no downgrade or same release, Android build must increase', () {
     expect(
         selectAppUpdateRelease(
