@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
   push:
-    tags: ['v*', '!v*-*', '!v*+*'] # Stable semantic tags only; preview releases never trigger signing.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+'] # Stable semantic tags only; preview releases never trigger signing.
 
 permissions:
   contents: read
