@@ -7,14 +7,14 @@ The first implementation targets macOS ARM64. It runs the bundled Xray binary as
 - Apple Silicon Mac, Flutter, Xcode, and Xray-core installed with Homebrew (`brew install xray`).
 - Xray's `geoip.dat` and `geosite.dat` assets, which the Xcode build phase copies into the app.
 
-The `Package VPN helper` build phase compiles `macos/PrivilegedHelper/main.swift` for ARM64 and bundles the helper, Xray, geodata, installer, and LaunchDaemon plist in the app's Resources. For a non-default Xray installation, set `XRAY_EXECUTABLE` and `XRAY_ASSET_DIR` in the build environment.
+The `Package VPN helper` build phase compiles `app/macos/PrivilegedHelper/main.swift` for ARM64 and bundles the helper, Xray, geodata, installer, and LaunchDaemon plist in the app's Resources. For a non-default Xray installation, set `XRAY_EXECUTABLE` and `XRAY_ASSET_DIR` in the build environment.
 
 ## First use
 
 For an unnotarized private build, the recipient can clear the quarantine attribute and open the downloaded app with one Terminal command (adjust the app path if it was saved elsewhere):
 
 ```sh
-xattr -dr com.apple.quarantine "$HOME/Downloads/oksana_vpn_desktop.app" && open "$HOME/Downloads/oksana_vpn_desktop.app"
+xattr -dr com.apple.quarantine "$HOME/Downloads/Oksana VPN Client.app" && open "$HOME/Downloads/Oksana VPN Client.app"
 ```
 
 When the user first turns on TUN, the app opens one standard macOS administrator authorization prompt. After approval, the bundled installer:
@@ -39,6 +39,6 @@ The helper waits for Xray to create a new `utun` interface before it reports the
 - Runtime readiness checks verify that Xray remains alive and creates a new `utun` interface. They do not prove that every route is correct or that no traffic leaks.
 - A live smoke test is still required for end-to-end traffic, DNS behavior, sleep/wake, app termination, helper restart, and recovery after forced Xray termination. The LaunchDaemon and route cleanup behavior must be confirmed on the actual target Mac.
 - The UI app may quit while the system LaunchDaemon and VPN remain active. Disconnect from inside the app before quitting.
-- The app and helper are currently built for macOS ARM64 only. Windows and Linux runtime implementations are future work.
+- The macOS helper targets ARM64 only. Windows x64 and Android use separate native runtimes; Linux is not supported.
 
 Reference: [Xray-core TUN inbound documentation](https://github.com/XTLS/Xray-core/blob/main/proxy/tun/README.md).

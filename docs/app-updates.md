@@ -22,7 +22,7 @@ Example manifest (placeholders, not a live feed):
 }
 ```
 
-Android supports `universal` or matching `arm64-v8a`, `armeabi-v7a`, `x86_64`; Windows `x64`; macOS `arm64` with `format: dmg`. A version must strictly increase; Android's version code must increase independently. Increment `version: x.y.z` in `pubspec.yaml` for every distribution; the CI and packaging scripts derive `build = major*1,000,000 + minor*1,000 + patch + 1` from components 0–999 (1–1,000,000,000, below Android’s versionCode limit). `0.2.0` maps to build 2001, above the old build 1. Windows fixed binary PE version stores semantic components and 0 as the fourth field, with exact full derived version in signed installer textual metadata. Flutter build flags and macOS plist use the derived number; do not override it manually. For each platform generate metadata **after** signing. `scripts/generate-update-manifest.py` computes exact size and SHA-256 and can accept multiple repeated `--asset PLATFORM ARCH FORMAT FILE URL` arguments (relative URLs resolve against ordinary manifests; GitHub releases require version-pinned URLs). Never hand-write hashes or sign/change an artifact after generating metadata.
+Android supports `universal` or matching `arm64-v8a`, `armeabi-v7a`, `x86_64`; Windows `x64`; macOS `arm64` with `format: dmg`. A version must strictly increase; Android's version code must increase independently. Increment `version: x.y.z` in `app/pubspec.yaml` for every distribution; the CI and packaging scripts derive `build = major*1,000,000 + minor*1,000 + patch + 1` from components 0–999 (1–1,000,000,000, below Android’s versionCode limit). `0.2.0` maps to build 2001, above the old build 1. Windows fixed binary PE version stores semantic components and 0 as the fourth field, with exact full derived version in signed installer textual metadata. Flutter build flags and macOS plist use the derived number; do not override it manually. For each platform generate metadata **after** signing. `scripts/generate-update-manifest.py` computes exact size and SHA-256 and can accept multiple repeated `--asset PLATFORM ARCH FORMAT FILE URL` arguments (relative URLs resolve against ordinary manifests; GitHub releases require version-pinned URLs). Never hand-write hashes or sign/change an artifact after generating metadata.
 
 ## Android (priority)
 
@@ -31,7 +31,9 @@ Current debug APKs use a local/debug signer and cannot be upgraded in place by a
 Set `OKSANA_ANDROID_KEYSTORE` (absolute file path), `OKSANA_ANDROID_KEYSTORE_PASSWORD`, `OKSANA_ANDROID_KEY_ALIAS`, `OKSANA_ANDROID_KEY_PASSWORD` outside Git. Build:
 
 ```sh
-flutter build apk --release --build-name="$(python3 scripts/release_version.py name)" --build-number="$(python3 scripts/release_version.py build)" --dart-define="OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL"
+VERSION="$(python3 scripts/release_version.py name)"
+BUILD="$(python3 scripts/release_version.py build)"
+(cd app && flutter build apk --release --build-name="$VERSION" --build-number="$BUILD" --dart-define="OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL")
 ```
 
 Run `apksigner verify` on the generated APK, check the installed signing identity matches, then generate metadata. Android prompts for trusted-source permission if disabled and subsequently uses the OS package installation screen. No silent install. Verify on a device with an earlier release-signed installation; signature mismatch is rejected and leaves the existing app intact.
@@ -56,7 +58,7 @@ Build-only smoke test: select the workflow, branch `main`, choose `platform`, le
 
 ## macOS (optional)
 
-`OKSANA_BUILD_UPDATE_DMG=1 OKSANA_UPDATE_MANIFEST_URL=... ./scripts/build-macos.sh` generates a DMG using the existing local Flutter/Homebrew Xray toolchain. The client downloads and verifies the DMG, marks the image quarantined, and opens it using `/usr/bin/open`. The user quits the old app and copies the new app into Applications. For public distribution, sign/notarize the final application and DMG using your Apple Developer identity; the current automated ad-hoc build is not equivalent to a notarized release. If re-signing nested helper binaries, regenerate their fingerprint manifest before signing the outer app, and regenerate the release manifest after the final signed/notarized DMG is produced. Updating the VPN helper may still require the usual separate system authorization. Never suppress Gatekeeper or automatically manipulate the installed root helper during an application update.
+`OKSANA_BUILD_UPDATE_DMG=1 OKSANA_UPDATE_MANIFEST_URL=... ./scripts/build-macos.sh` generates a DMG using the existing local Flutter/Homebrew Xray toolchain. If the matching Release application is already built, use `bash scripts/build-macos.sh --package-only` to regenerate the DMG without rebuilding Flutter; eject the old image first if mounted. The previous DMG is replaced only after successful creation and verification. The client downloads and verifies the DMG, marks the image quarantined, and opens it using `/usr/bin/open`. The user quits the old app and copies the new app into Applications. For public distribution, sign/notarize the final application and DMG using your Apple Developer identity; the current automated ad-hoc build is not equivalent to a notarized release. If re-signing nested helper binaries, regenerate their fingerprint manifest before signing the outer app, and regenerate the release manifest after the final signed/notarized DMG is produced. Updating the VPN helper may still require the usual separate system authorization. Never suppress Gatekeeper or automatically manipulate the installed root helper during an application update.
 
 ### Independent build-only platform checks
 

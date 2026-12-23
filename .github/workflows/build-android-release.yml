@@ -33,7 +33,7 @@ jobs:
       - name: Android-specific targeted tests
         run: |
           set -euo pipefail
-          flutter test --no-pub test/android_xray_configuration_test.dart
+          (cd app && flutter test --no-pub test/android_xray_configuration_test.dart)
       - name: Prepare distribution key immediately before build
         env:
           KEYSTORE_BASE64: ${{ secrets.OKSANA_ANDROID_KEYSTORE_BASE64 }}
@@ -51,8 +51,8 @@ jobs:
           set -euo pipefail
           version="$(python3 scripts/release_version.py name)"
           build="$(python3 scripts/release_version.py build)"
-          flutter build apk --release --no-pub --build-name="$version" --build-number="$build" --target-platform android-arm,android-arm64,android-x64 "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL"
-          apk=build/app/outputs/flutter-apk/app-release.apk
+          (cd app && flutter build apk --release --no-pub --build-name="$version" --build-number="$build" --target-platform android-arm,android-arm64,android-x64 "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL")
+          apk=app/build/app/outputs/flutter-apk/app-release.apk
           bash scripts/verify-android-apk.sh "$apk" "$version" "$build"
           mkdir -p build/preview
           cp "$apk" build/preview/oksana-vpn-android.apk

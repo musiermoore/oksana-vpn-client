@@ -98,8 +98,7 @@ jobs:
       - uses: ./.github/actions/setup-flutter
       - name: Targeted tests
         run: |
-          flutter pub get
-          flutter test --no-pub test/android_xray_configuration_test.dart
+          (cd app && flutter pub get && flutter test --no-pub test/android_xray_configuration_test.dart)
       - name: Prepare distribution keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.OKSANA_ANDROID_KEYSTORE_BASE64 }}
@@ -121,8 +120,8 @@ jobs:
           OKSANA_ANDROID_KEY_PASSWORD: ${{ secrets.OKSANA_ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          flutter build apk --release --no-pub --build-name="$EXPECTED_VERSION" --build-number="$EXPECTED_BUILD" --target-platform android-arm,android-arm64,android-x64 "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL"
-          apk=build/app/outputs/flutter-apk/app-release.apk
+          (cd app && flutter build apk --release --no-pub --build-name="$EXPECTED_VERSION" --build-number="$EXPECTED_BUILD" --target-platform android-arm,android-arm64,android-x64 "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL")
+          apk=app/build/app/outputs/flutter-apk/app-release.apk
           bash scripts/verify-android-apk.sh "$apk" "$EXPECTED_VERSION" "$EXPECTED_BUILD"
           mkdir -p build/update-distribution
           cp "$apk" build/update-distribution/oksana-vpn-android.apk
@@ -180,10 +179,13 @@ jobs:
           if (-not $env:OKSANA_UPDATE_MANIFEST_URL -or $env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256 -notmatch '^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64}){0,3}$') {
             throw 'Configure the manifest URL and signer SHA-256 fingerprint first.'
           }
+          Push-Location app
           flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter dependency setup failed.' }
           flutter test --no-pub test/windows_update_handoff_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Update service tests failed.' }
-          $source = Get-Content lib/services/windows_update_handoff.dart -Raw
+          Pop-Location
+          $source = Get-Content app/lib/services/windows_update_handoff.dart -Raw
           $coordinator = [regex]::Match($source, "(?s)const _coordinator = r'''(.*?)''';")
           if (-not $coordinator.Success) { throw 'Updater coordinator source missing.' }
           $tokens = $null; $parseErrors = $null
@@ -270,10 +272,12 @@ jobs:
         if: needs.prepare.outputs.windows_mode == 'unsigned-manual'
         shell: pwsh
         run: |
+          Push-Location app
           flutter pub get
           if ($LASTEXITCODE -ne 0) { throw 'Flutter dependency setup failed.' }
           flutter test --no-pub test/windows_update_handoff_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed.' }
+          Pop-Location
           ./scripts/build-windows-unsigned.ps1 -OutputDirectory build/update-distribution
       - uses: actions/upload-artifact@v4
         if: needs.prepare.outputs.windows_mode == 'unsigned-manual'

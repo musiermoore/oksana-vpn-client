@@ -5,12 +5,16 @@ runs:
   steps:
     - if: runner.os != 'Windows'
       shell: bash
+      working-directory: app
       run: |
+        cmp ../LICENSE LICENSE
         flutter pub get
         flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart
     - if: runner.os == 'Windows'
       shell: pwsh
+      working-directory: app
       run: |
+        if ((Get-FileHash ../LICENSE).Hash -ne (Get-FileHash LICENSE).Hash) { throw 'Packaged LICENSE differs from repository LICENSE.' }
         flutter pub get
         if ($LASTEXITCODE -ne 0) { throw 'Flutter dependency setup failed.' }
         flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart

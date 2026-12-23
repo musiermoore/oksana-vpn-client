@@ -35,7 +35,7 @@ Oksana VPN Client is a desktop/Android VPN and local proxy client. It supports t
 
 ## Code signing policy — draft structure (complete only after approval)
 
-- Open-source project repository and the MIT scope for original code; list third-party components separately (see [notices](../THIRD_PARTY_NOTICES.md)).
+- Open-source project repository and the MIT scope for original code; list third-party components separately (see [notices](../app/THIRD_PARTY_NOTICES.md)).
 - Current status: SignPath application and production certificate are not approved or issued in this repository. Do not publish the Foundation credit as an existing service until it is genuinely approved.
 - Committers/maintainers: owner to identify the actual public repository roles. Reviewers: owner to assign and verify the review policy for changes. Release/signing approvers: owner to assign team-trusted individuals. Require MFA on GitHub and SignPath, role-restricted CI token, and manual release signing approval.
 - Build only in trusted CI; sign only the project's own approved artifact; no re-signing upstream binaries. Require valid signature with verified project release leaf fingerprint and exact app/vendor/version identity; no unsigned update fallback. Publish release files and checksums from final verified binaries; do not overwrite existing release artifacts.

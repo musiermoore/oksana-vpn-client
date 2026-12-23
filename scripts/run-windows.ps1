@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-$repositoryRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repositoryRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repositoryRoot
 
 $flutterCommand = Get-Command flutter -ErrorAction SilentlyContinue
@@ -32,6 +32,7 @@ if (-not $flutterExecutable) {
 
 & (Join-Path $repositoryRoot 'scripts\prepare-windows-runtime.ps1')
 
+Set-Location (Join-Path $repositoryRoot 'app')
 & $flutterExecutable pub get
 if ($LASTEXITCODE -ne 0) {
     throw 'flutter pub get failed.'

@@ -42,8 +42,10 @@ jobs:
         if: inputs.unsigned_installer == true
         shell: pwsh
         run: |
+          Push-Location app
           flutter test --no-pub test/windows_update_handoff_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Targeted preview tests failed.' }
+          Pop-Location
           ./scripts/build-windows-unsigned.ps1
       - name: Upload UNSIGNED bootstrap installer (manual download only)
         if: inputs.unsigned_installer == true

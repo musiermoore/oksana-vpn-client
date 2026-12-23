@@ -1,6 +1,6 @@
 # Independent Android, Windows and macOS releases
 
-One source repository, one `pubspec.yaml` semantic version, one release builder per platform. No source architecture refactor is needed. A version may be published on Android and Windows independently at the same source version, or a platform may ship a later version while another remains unchanged. The derived internal build number is unchanged: e.g. `0.2.2` → `2003`. Increase `pubspec.yaml` when preparing a new version; never move a published tag.
+One source repository, one `app/pubspec.yaml` semantic version, one release builder per platform. The Flutter project lives in `app/`; platform folders follow Flutter conventions. A version may be published on Android and Windows independently at the same source version, or a platform may ship a later version while another remains unchanged. The derived internal build number is unchanged: e.g. `0.2.2` → `2003`. Increase `app/pubspec.yaml` when preparing a new version; never move a published tag.
 
 ## Build and publish
 

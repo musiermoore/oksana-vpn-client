@@ -14,6 +14,7 @@ if ($env:OS -ne 'Windows_NT') {
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repositoryRoot
+$appRoot = Join-Path $repositoryRoot 'app'
 
 if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
     if ($env:FLUTTER_ROOT -and (Test-Path (Join-Path $env:FLUTTER_ROOT 'bin\flutter.bat'))) {
@@ -25,37 +26,40 @@ if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
 
 & (Join-Path $repositoryRoot 'scripts\prepare-windows-runtime.ps1')
 
-$bundleDirectory = Join-Path $repositoryRoot "build\windows\$Architecture\runner\Release"
+$bundleDirectory = Join-Path $appRoot "build\windows\$Architecture\runner\Release"
 $executablePath = Join-Path $bundleDirectory 'oksana_vpn_desktop.exe'
 $releaseDirectory = Join-Path $repositoryRoot 'build\release'
 $archivePath = Join-Path $releaseDirectory "oksana-vpn-windows-$Architecture.zip"
 
-flutter pub get
-if ($LASTEXITCODE -ne 0) {
-    throw 'flutter pub get failed.'
-}
+Push-Location $appRoot
+try {
+    flutter pub get
+    if ($LASTEXITCODE -ne 0) {
+        throw 'flutter pub get failed.'
+    }
 
-$buildDefines = @()
-if ($UpdateManifestUrl) {
-    $uri = [Uri] $UpdateManifestUrl
-    if ($uri.Scheme -ne 'https' -or -not $uri.IsAbsoluteUri -or $uri.UserInfo -or $uri.Fragment) {
-        throw 'Update manifest must be an absolute HTTPS URL without user info or fragment.'
+    $buildDefines = @()
+    if ($UpdateManifestUrl) {
+        $uri = [Uri] $UpdateManifestUrl
+        if ($uri.Scheme -ne 'https' -or -not $uri.IsAbsoluteUri -or $uri.UserInfo -or $uri.Fragment) {
+            throw 'Update manifest must be an absolute HTTPS URL without user info or fragment.'
+        }
+        if ($UpdateSignerSha256 -notmatch '^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64}){0,3}$') {
+            throw 'Windows update-enabled builds require a pinned SHA-256 Authenticode signer fingerprint.'
+        }
+        $buildDefines += "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UpdateManifestUrl"
+        $buildDefines += "--dart-define=OKSANA_UPDATE_WINDOWS_SIGNER_SHA256=$UpdateSignerSha256"
     }
-    if ($UpdateSignerSha256 -notmatch '^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64}){0,3}$') {
-        throw 'Windows update-enabled builds require a pinned SHA-256 Authenticode signer fingerprint.'
+    $versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:[ \t]*(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})[ \t]*$' } | Select-Object -First 1
+    if ($versionLine -notmatch '^version:[ \t]*(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})[ \t]*$') { throw 'Invalid plain pubspec semantic version.' }
+    $appVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+    $buildNumber = [int]$Matches[1] * 1000000 + [int]$Matches[2] * 1000 + [int]$Matches[3] + 1
+    $fullVersion = "$appVersion+$buildNumber"
+    flutter build windows --release "--build-name=$appVersion" "--build-number=$buildNumber" @buildDefines
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Flutter Windows release build failed.'
     }
-    $buildDefines += "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UpdateManifestUrl"
-    $buildDefines += "--dart-define=OKSANA_UPDATE_WINDOWS_SIGNER_SHA256=$UpdateSignerSha256"
-}
-$versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:[ \t]*(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})[ \t]*$' } | Select-Object -First 1
-if ($versionLine -notmatch '^version:[ \t]*(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})[ \t]*$') { throw 'Invalid plain pubspec semantic version.' }
-$appVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
-$buildNumber = [int]$Matches[1] * 1000000 + [int]$Matches[2] * 1000 + [int]$Matches[3] + 1
-$fullVersion = "$appVersion+$buildNumber"
-flutter build windows --release "--build-name=$appVersion" "--build-number=$buildNumber" @buildDefines
-if ($LASTEXITCODE -ne 0) {
-    throw 'Flutter Windows release build failed.'
-}
+} finally { Pop-Location }
 
 if (-not (Test-Path $executablePath)) {
     throw "Build succeeded but the expected executable was not found: $executablePath"
@@ -64,8 +68,8 @@ if (-not (Test-Path $executablePath)) {
 # Make original client and third-party notices directly accessible after installation,
 # in addition to the copies embedded in the Flutter assets.
 Copy-Item -LiteralPath (Join-Path $repositoryRoot 'LICENSE') -Destination (Join-Path $bundleDirectory 'LICENSE-Oksana-VPN-Client.txt') -Force
-Copy-Item -LiteralPath (Join-Path $repositoryRoot 'THIRD_PARTY_NOTICES.md') -Destination $bundleDirectory -Force
-Copy-Item -LiteralPath (Join-Path $repositoryRoot 'licenses') -Destination $bundleDirectory -Recurse -Force
+Copy-Item -LiteralPath (Join-Path $appRoot 'THIRD_PARTY_NOTICES.md') -Destination $bundleDirectory -Force
+Copy-Item -LiteralPath (Join-Path $appRoot 'licenses') -Destination $bundleDirectory -Recurse -Force
 
 New-Item -ItemType Directory -Path $releaseDirectory -Force | Out-Null
 if (Test-Path $archivePath) {

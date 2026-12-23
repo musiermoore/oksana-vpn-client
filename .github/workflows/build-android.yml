@@ -19,15 +19,17 @@ jobs:
       - uses: ./.github/actions/setup-flutter
 
       - name: Check Android configuration
+        working-directory: app
         run: flutter test test/android_xray_configuration_test.dart
 
       - name: Build debug APK
+        working-directory: app
         run: flutter build apk --debug --no-pub
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: oksana-vpn-android-debug
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          path: app/build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
           retention-days: 30

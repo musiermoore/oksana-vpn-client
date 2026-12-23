@@ -42,7 +42,7 @@ def github_asset(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest-url", required=True, help="Exact build-time manifest HTTPS URL")
-    parser.add_argument("--pubspec", default="pubspec.yaml", type=Path)
+    parser.add_argument("--pubspec", default=Path(__file__).resolve().parents[1] / "app" / "pubspec.yaml", type=Path)
     parser.add_argument("--asset", nargs=5, action="append", required=True,
                         metavar=("PLATFORM", "ARCH", "FORMAT", "FILE", "URL"),
                         help="Repeat for each finalized signed artifact")

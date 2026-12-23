@@ -9,7 +9,7 @@ hdiutil verify "$dmg"
 mount="$(mktemp -d)"
 trap 'hdiutil detach "$mount" || true; rmdir "$mount" || true' EXIT
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
-app="$mount/Oksana VPN.app"
+app="$mount/Oksana VPN Client.app"
 res="$app/Contents/Resources"
 [[ "$(lipo -archs "$app/Contents/MacOS/oksana_vpn_desktop")" == arm64 ]]
 [[ "$(lipo -archs "$res/vpn-helper")" == arm64 ]]

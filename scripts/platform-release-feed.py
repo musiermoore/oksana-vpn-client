@@ -113,7 +113,7 @@ def main():
     p.add_argument('--previous', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--release-entry', type=Path, required=True)
-    p.add_argument('--pubspec', type=Path, default=Path('pubspec.yaml'))
+    p.add_argument('--pubspec', type=Path, default=Path(__file__).resolve().parents[1] / 'app' / 'pubspec.yaml')
     a = p.parse_args()
     version, _ = release_version(a.pubspec)
     entry = make_entry(a.platform, version, a.artifact)

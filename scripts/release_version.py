@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 
-def release_version(path=Path('pubspec.yaml')):
+def release_version(path=Path(__file__).resolve().parents[1] / 'app' / 'pubspec.yaml'):
     match = re.search(r'^version:[ \t]*((?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2}))[ \t]*$', path.read_text(), re.M)
     if not match:
         raise ValueError('pubspec version must be plain x.y.z (each component 0–999)')

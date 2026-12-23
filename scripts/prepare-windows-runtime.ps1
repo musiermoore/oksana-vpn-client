@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
-$runtimeDirectory = Join-Path $repositoryRoot 'build\windows-runtime'
+$runtimeDirectory = Join-Path $repositoryRoot 'app\build\windows-runtime'
 $downloadDirectory = Join-Path $repositoryRoot 'build\windows-runtime-download'
 $version = '26.10.31'
 $archiveName = 'Xray-windows-64.zip'

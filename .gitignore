@@ -1,12 +1,17 @@
 # Flutter and Dart generated output
 /build/
+/app/build/
 /.dart_tool/
+/app/.dart_tool/
 /.packages
+/app/.packages
 /.flutter-plugins
+/app/.flutter-plugins
 /.flutter-plugins-dependencies
-/macos/Flutter/ephemeral/
-/macos/Pods/
-/macos/Runner/GeneratedPluginRegistrant.swift
+/app/.flutter-plugins-dependencies
+/app/macos/Flutter/ephemeral/
+/app/macos/Pods/
+/app/macos/Runner/GeneratedPluginRegistrant.swift
 **/xcuserdata/
 **/DerivedData/
 
@@ -26,9 +31,14 @@
 # OS and editor files
 .DS_Store
 .idea/
+*.iml
 .vscode/
 
 # Packaged installers
 *.dmg
 *.pkg
 *.app/
+
+# Python release-tool caches
+__pycache__/
+*.pyc
