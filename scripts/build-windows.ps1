@@ -76,15 +76,21 @@ Compress-Archive -Path (Join-Path $bundleDirectory '*') -DestinationPath $archiv
 Write-Host "Windows release bundle created: $archivePath"
 
 if ($Installer) {
-    $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+    # Chocolatey adds an ISCC.exe shim to PATH. Resolve the real compiler
+    # and its sibling license together, never package the shim's directory.
+    $isccCandidates = @(
+        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+        (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+    )
+    $iscc = $isccCandidates | Where-Object {
+        $_ -and (Test-Path -LiteralPath $_) -and
+            (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $_) 'license.txt'))
+    } | Select-Object -First 1
     if (-not $iscc) {
-        $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-    }
-    if (-not (Test-Path $iscc)) {
-        throw 'Inno Setup 6 (ISCC.exe) is required to build the installer. Install it from the official publisher.'
+        throw 'Inno Setup 6 (real ISCC.exe and sibling license.txt) is required. Install it from the official publisher.'
     }
     $innoLicense = Join-Path (Split-Path -Parent $iscc) 'license.txt'
-    if (-not (Test-Path -LiteralPath $innoLicense)) { throw 'Inno Setup license notice missing.' }
     Copy-Item -LiteralPath $innoLicense -Destination (Join-Path $bundleDirectory 'LICENSE-Inno-Setup.txt') -Force
     & $iscc "/DBundleDir=$bundleDirectory" "/DOutputDir=$releaseDirectory" "/DAppVersion=$appVersion" "/DFullVersion=$fullVersion" (Join-Path $PSScriptRoot 'windows-installer.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup build failed.' }
