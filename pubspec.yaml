@@ -22,3 +22,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/brand/oksana-logo.png
+    - assets/brand/oksana-vpn-wordmark.png

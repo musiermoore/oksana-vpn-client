@@ -205,9 +205,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const BrandHeader(
-                    title: 'Oksana VPN',
-                  ),
+                  const BrandHeader(),
                   const SizedBox(height: 34),
                   if (_restoring || _loading)
                     Card(

@@ -18,6 +18,7 @@ import '../services/profile_ping_service.dart';
 import '../vpn/vpn_runtime.dart';
 import '../vpn/vpn_runtime_factory.dart';
 import '../vpn/vpn_connection_restarter.dart';
+import '../widgets/brand_header.dart';
 import '../widgets/platform_emoji.dart';
 import 'settings_screen.dart';
 import 'subscription_screen.dart';
@@ -1184,11 +1185,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
                     fit: BoxFit.contain,
                   ),
                   const SizedBox(width: 11),
-                  Text(
-                    'Oksana VPN',
-                    style: theme.textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w800),
-                  ),
+                  const Flexible(child: BrandWordmark()),
                 ],
               ),
             ),
@@ -1498,10 +1495,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
                 fit: BoxFit.contain,
               ),
               const SizedBox(width: 10),
-              Expanded(
-                child: Text('Oksana VPN',
-                    style: theme.textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w800)),
+              const Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: BrandWordmark(),
+                ),
               ),
               IconButton(
                 tooltip: 'Настройки',
