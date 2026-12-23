@@ -4,10 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/subscription_metadata.dart';
-import '../models/subscription_profile.dart';
 import '../services/auth_api.dart';
 import '../services/auth_store.dart';
 import '../services/subscription_api.dart';
+import '../services/subscription_fallback.dart';
+import '../services/subscription_profile_cache.dart';
 import '../services/subscription_store.dart';
 import '../vpn/vpn_runtime.dart';
 import '../widgets/brand_header.dart';
@@ -66,8 +67,12 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
       await _continueWithToken(token);
     } on AuthApiException catch (error) {
       if (mounted) {
-        if (error.message == 'Сессия истекла. Войдите снова.') {
+        if (error.accessDenied ||
+            error.message == 'Сессия истекла. Войдите снова.') {
           try {
+            try {
+              await SubscriptionProfileCache().clearMain();
+            } catch (_) {}
             await _authStore.clear();
           } catch (_) {
             // Secure storage may be temporarily unavailable.
@@ -175,35 +180,62 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   }
 
   Future<void> _continueWithToken(String token, {bool persist = false}) async {
-    final profile = await _authApi.fetchProfile(token);
-    var profiles = <SubscriptionProfile>[];
-    var primaryMetadata = const SubscriptionMetadata();
+    final cache = SubscriptionProfileCache();
+    final cacheKey = SubscriptionProfileCache.mainKey(token);
+    AuthProfile? account;
+    SubscriptionLoadResult? loaded;
     String? primarySubscriptionError;
+    bool cached = false;
     try {
-      final loaded = await _api.fetchProfiles(profile.uuid);
-      profiles = loaded.profiles;
-      primaryMetadata = loaded.metadata;
-    } on SubscriptionApiException catch (error) {
-      primarySubscriptionError = error.message;
+      account = await _authApi.fetchProfile(token);
+    } on AuthApiException catch (error) {
+      if (error.accessDenied) {
+        try {
+          await cache.evict(cacheKey);
+        } catch (_) {}
+      }
+      if (!persist && error.retryable) loaded = await cache.read(cacheKey);
+      if (loaded == null) rethrow;
+      cached = true;
+      primarySubscriptionError =
+          'Сервис недоступен; показаны сохранённые конфигурации.';
+    }
+    if (account != null) {
+      try {
+        loaded =
+            (await SubscriptionFallbackLoader(_api).main(account.uuid)).result;
+        await cache.save(cacheKey, loaded);
+      } on SubscriptionApiException catch (error) {
+        if (error.accessDenied) {
+          try {
+            await cache.evict(cacheKey);
+          } catch (_) {}
+        }
+        if (!persist && error.retryable) loaded = await cache.read(cacheKey);
+        cached = loaded != null;
+        primarySubscriptionError = cached
+            ? 'Сервис недоступен; показаны сохранённые конфигурации.'
+            : error.message;
+      }
     }
     if (!mounted) return;
     if (persist) await _authStore.saveToken(token);
     if (!mounted) return;
     _restoring = false;
-    unawaited(Navigator.of(context).pushReplacement<void, void>(
-      MaterialPageRoute<void>(
-        builder: (_) => VpnHomeScreen(
-          profiles: profiles,
-          accountName: profile.name,
-          themeMode: widget.themeMode,
-          onThemeModeChanged: widget.onThemeModeChanged,
-          authToken: token,
-          accountProfile: profile,
-          primarySubscriptionError: primarySubscriptionError,
-          primaryMetadata: primaryMetadata,
-        ),
+    unawaited(Navigator.of(context)
+        .pushReplacement<void, void>(MaterialPageRoute<void>(
+      builder: (_) => VpnHomeScreen(
+        profiles: loaded?.profiles ?? [],
+        accountName: account?.name ?? '',
+        themeMode: widget.themeMode,
+        onThemeModeChanged: widget.onThemeModeChanged,
+        authToken: token,
+        accountProfile: account,
+        primarySubscriptionError: primarySubscriptionError,
+        primaryMetadata: loaded?.metadata ?? const SubscriptionMetadata(),
+        primaryFromCache: cached,
       ),
-    ));
+    )));
   }
 
   @override

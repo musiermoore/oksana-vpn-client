@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,8 +8,11 @@ const _authApiBaseUrl = String.fromEnvironment(
 );
 
 class AuthApiException implements Exception {
-  const AuthApiException(this.message);
+  const AuthApiException(this.message,
+      {this.retryable = false, this.accessDenied = false});
   final String message;
+  final bool retryable;
+  final bool accessDenied;
 }
 
 class AuthProfile {
@@ -141,7 +145,17 @@ class AuthApi {
           .join()
           .timeout(const Duration(seconds: 30));
       if (response.statusCode != HttpStatus.ok) {
-        throw const AuthApiException('Сессия истекла. Войдите снова.');
+        if (response.statusCode == 401 ||
+            response.statusCode == 403 ||
+            response.statusCode == 404 ||
+            response.statusCode == 410) {
+          throw const AuthApiException('Сессия истекла. Войдите снова.',
+              accessDenied: true);
+        }
+        throw AuthApiException('Сервис авторизации временно недоступен.',
+            retryable: response.statusCode == 408 ||
+                response.statusCode == 429 ||
+                response.statusCode >= 500);
       }
       final decoded = jsonDecode(body);
       if (decoded is! Map ||
@@ -174,7 +188,14 @@ class AuthApi {
       rethrow;
     } on SocketException {
       throw const AuthApiException(
-          'Не удалось подключиться к сервису авторизации.');
+          'Не удалось подключиться к сервису авторизации.',
+          retryable: true);
+    } on HttpException {
+      throw const AuthApiException('Не удалось загрузить профиль.',
+          retryable: true);
+    } on TimeoutException {
+      throw const AuthApiException('Сервис авторизации не ответил вовремя.',
+          retryable: true);
     } on FormatException {
       throw const AuthApiException(
           'Сервис авторизации вернул некорректный ответ.');
