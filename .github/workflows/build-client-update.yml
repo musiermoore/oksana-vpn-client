@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
   push:
-    tags: ['v*']
+    tags: ['v*', '!v*-*', '!v*+*'] # Stable semantic tags only; preview releases never trigger signing.
 
 permissions:
   contents: read
@@ -140,9 +140,14 @@ jobs:
   windows:
     needs: prepare
     runs-on: windows-2022
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 120
     env:
       OKSANA_UPDATE_MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
       OKSANA_UPDATE_WINDOWS_SIGNER_SHA256: ${{ vars.OKSANA_UPDATE_WINDOWS_SIGNER_SHA256 }}
+      WINDOWS_SIGNING_PROVIDER: ${{ vars.OKSANA_WINDOWS_SIGNING_PROVIDER || 'signpath' }}
       EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
       EXPECTED_BUILD: ${{ needs.prepare.outputs.build }}
     steps:
@@ -154,21 +159,70 @@ jobs:
           flutter-version: '3.47.9'
           channel: stable
           cache: true
+      - name: Preflight signing configuration
+        shell: pwsh
+        env:
+          SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          SIGNPATH_ARTIFACT_CONFIG: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          PFX_BASE64: ${{ secrets.OKSANA_WINDOWS_SIGNER_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.OKSANA_WINDOWS_SIGNER_PFX_PASSWORD }}
+          TIMESTAMP_URL: ${{ vars.OKSANA_WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if ($env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256 -notmatch '^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64}){0,3}$') { throw 'Set the trusted release leaf certificate SHA-256 pin(s) before building updates.' }
+          if ($env:WINDOWS_SIGNING_PROVIDER -eq 'signpath') {
+            if (-not $env:SIGNPATH_TOKEN -or -not $env:SIGNPATH_ORG -or -not $env:SIGNPATH_PROJECT -or -not $env:SIGNPATH_POLICY -or -not $env:SIGNPATH_ARTIFACT_CONFIG) { throw 'SignPath release signing is not configured. See docs/signpath-windows.md.' }
+          } elseif ($env:WINDOWS_SIGNING_PROVIDER -eq 'pfx') {
+            if (-not $env:PFX_BASE64 -or -not $env:PFX_PASSWORD -or -not $env:TIMESTAMP_URL) { throw 'PFX release signing is not configured.' }
+          } else { throw 'Unsupported Windows signing provider; unsigned releases are not allowed.' }
       - name: Build Windows installer
         shell: pwsh
         run: |
-          if (-not $env:OKSANA_UPDATE_MANIFEST_URL -or $env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
+          if (-not $env:OKSANA_UPDATE_MANIFEST_URL -or $env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256 -notmatch '^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64}){0,3}$') {
             throw 'Configure the manifest URL and signer SHA-256 fingerprint first.'
           }
           flutter pub get
-          flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart
+          flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart test/windows_update_handoff_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Update service tests failed.' }
+          $source = Get-Content lib/services/windows_update_handoff.dart -Raw
+          $coordinator = [regex]::Match($source, "(?s)const _coordinator = r'''(.*?)''';")
+          if (-not $coordinator.Success) { throw 'Updater coordinator source missing.' }
+          $tokens = $null; $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($coordinator.Groups[1].Value, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count -gt 0) { throw 'Windows update coordinator syntax invalid.' }
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
           }
           ./scripts/build-windows.ps1 -Architecture x64 -Installer
-      - name: Sign and verify installer
+      - name: Upload unsigned installer for SignPath
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        id: unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned-signpath-input
+          path: build/release/oksana-vpn-windows-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+      - name: Request SignPath release signature (manual SignPath approval required)
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: build/signpath-signed
+          parameters: |
+            version: ${{ toJSON(format('{0}+{1}', needs.prepare.outputs.version, needs.prepare.outputs.build)) }}
+      - name: Sign installer with PFX (alternative provider)
+        if: env.WINDOWS_SIGNING_PROVIDER == 'pfx'
         shell: pwsh
         env:
           PFX_BASE64: ${{ secrets.OKSANA_WINDOWS_SIGNER_PFX_BASE64 }}
@@ -185,18 +239,29 @@ jobs:
             $installer = 'build/release/oksana-vpn-windows-x64-setup.exe'
             & $signTool.FullName sign /f $path /p "$env:PFX_PASSWORD" /fd SHA256 /tr "$env:TIMESTAMP_URL" /td SHA256 $installer
             if ($LASTEXITCODE -ne 0) { throw 'Windows signing failed.' }
-            $sig = Get-AuthenticodeSignature -LiteralPath $installer
-            if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { throw 'Authenticode signature failed verification.' }
-            $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($sig.SignerCertificate.RawData)).Replace('-', '')
-            if ($hash -ine $env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256) { throw 'Installer signer does not match the client pin.' }
-            $expectedVersion = "$env:EXPECTED_VERSION+$env:EXPECTED_BUILD"
-            $info = (Get-Item -LiteralPath $installer).VersionInfo
-            if ($info.ProductName -cne 'Oksana VPN Client Setup' -or $info.FileDescription -cne 'Oksana VPN Client x64 Installer' -or $info.OriginalFilename -cne 'oksana-vpn-windows-x64-setup.exe' -or $info.ProductVersion -cne $expectedVersion) { throw 'Installer product/version metadata failed verification.' }
-            New-Item -ItemType Directory -Force build/update-distribution | Out-Null
-            Copy-Item $installer build/update-distribution/oksana-vpn-windows-x64-setup.exe
           } finally {
             Remove-Item $path -ErrorAction SilentlyContinue -Force
           }
+      - name: Verify signed installer identity, pinned leaf signer and full version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:WINDOWS_SIGNING_PROVIDER -eq 'signpath') {
+            $signedFiles = @(Get-ChildItem build/signpath-signed -File -Recurse)
+            if ($signedFiles.Count -ne 1 -or $signedFiles[0].Name -cne 'oksana-vpn-windows-x64-setup.exe') { throw 'Unexpected SignPath output; expected only the signed installer.' }
+            $installer = $signedFiles[0].FullName
+          } else {
+            $installer = 'build/release/oksana-vpn-windows-x64-setup.exe'
+          }
+          $sig = Get-AuthenticodeSignature -LiteralPath $installer
+          if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { throw 'Authenticode signature failed verification.' }
+          $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($sig.SignerCertificate.RawData)).Replace('-', '')
+          if (($env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256 -split ',') -notcontains $hash) { throw 'Installer signer does not match the client pin.' }
+          $expectedVersion = "$env:EXPECTED_VERSION+$env:EXPECTED_BUILD"
+          $info = (Get-Item -LiteralPath $installer).VersionInfo
+          if ($info.ProductName -cne 'Oksana VPN Client Setup' -or $info.FileDescription -cne 'Oksana VPN Client x64 Installer' -or $info.OriginalFilename -cne 'oksana-vpn-windows-x64-setup.exe' -or $info.ProductVersion -cne $expectedVersion) { throw 'Installer product/version metadata failed verification.' }
+          New-Item -ItemType Directory -Force build/update-distribution | Out-Null
+          Copy-Item $installer build/update-distribution/oksana-vpn-windows-x64-setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: oksana-windows-signed-update

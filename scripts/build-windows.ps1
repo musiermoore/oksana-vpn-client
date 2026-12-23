@@ -41,7 +41,7 @@ if ($UpdateManifestUrl) {
     if ($uri.Scheme -ne 'https' -or -not $uri.IsAbsoluteUri -or $uri.UserInfo -or $uri.Fragment) {
         throw 'Update manifest must be an absolute HTTPS URL without user info or fragment.'
     }
-    if ($UpdateSignerSha256 -notmatch '^[a-fA-F0-9]{64}$') {
+    if ($UpdateSignerSha256 -notmatch '^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64}){0,3}$') {
         throw 'Windows update-enabled builds require a pinned SHA-256 Authenticode signer fingerprint.'
     }
     $buildDefines += "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UpdateManifestUrl"
@@ -61,6 +61,12 @@ if (-not (Test-Path $executablePath)) {
     throw "Build succeeded but the expected executable was not found: $executablePath"
 }
 
+# Make original client and third-party notices directly accessible after installation,
+# in addition to the copies embedded in the Flutter assets.
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'LICENSE') -Destination (Join-Path $bundleDirectory 'LICENSE-Oksana-VPN-Client.txt') -Force
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'THIRD_PARTY_NOTICES.md') -Destination $bundleDirectory -Force
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'licenses') -Destination $bundleDirectory -Recurse -Force
+
 New-Item -ItemType Directory -Path $releaseDirectory -Force | Out-Null
 if (Test-Path $archivePath) {
     Remove-Item $archivePath -Force
@@ -77,6 +83,9 @@ if ($Installer) {
     if (-not (Test-Path $iscc)) {
         throw 'Inno Setup 6 (ISCC.exe) is required to build the installer. Install it from the official publisher.'
     }
+    $innoLicense = Join-Path (Split-Path -Parent $iscc) 'license.txt'
+    if (-not (Test-Path -LiteralPath $innoLicense)) { throw 'Inno Setup license notice missing.' }
+    Copy-Item -LiteralPath $innoLicense -Destination (Join-Path $bundleDirectory 'LICENSE-Inno-Setup.txt') -Force
     & $iscc "/DBundleDir=$bundleDirectory" "/DOutputDir=$releaseDirectory" "/DAppVersion=$appVersion" "/DFullVersion=$fullVersion" (Join-Path $PSScriptRoot 'windows-installer.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup build failed.' }
     $installerPath = Join-Path $releaseDirectory 'oksana-vpn-windows-x64-setup.exe'

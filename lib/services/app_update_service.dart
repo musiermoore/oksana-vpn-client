@@ -6,6 +6,8 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
+import 'windows_update_handoff.dart';
+
 /// The release origin is part of the build, never configurable by a subscription.
 const appUpdateManifestUrl =
     String.fromEnvironment('OKSANA_UPDATE_MANIFEST_URL');
@@ -255,6 +257,14 @@ const windowsUpdateProductName = 'Oksana VPN Client Setup';
 const windowsUpdateFileDescription = 'Oksana VPN Client x64 Installer';
 const windowsUpdateOriginalFilename = 'oksana-vpn-windows-x64-setup.exe';
 
+/// Build-time allowlist only; comma-separated leaf certificate SHA-256 pins
+/// support planned rollover. Any malformed pin invalidates the entire list.
+Set<String> windowsSignerPins(String configured) {
+  final valid = RegExp(r'^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64}){0,3}$');
+  if (!valid.hasMatch(configured)) return const {};
+  return configured.toLowerCase().split(',').toSet();
+}
+
 bool matchesWindowsUpdateInstaller(Object? metadata, AppUpdateRelease release,
     AppUpdateTarget target, String expectedSigner) {
   if (metadata is! Map ||
@@ -264,12 +274,12 @@ bool matchesWindowsUpdateInstaller(Object? metadata, AppUpdateRelease release,
       release.arch != target.arch ||
       release.format != 'installer-exe' ||
       release.version.compareTo(target.version) <= 0 ||
-      !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(expectedSigner)) {
+      windowsSignerPins(expectedSigner).isEmpty) {
     return false;
   }
   final signerDigest = metadata['signerSha256'];
   return signerDigest is String &&
-      signerDigest.toLowerCase() == expectedSigner.toLowerCase() &&
+      windowsSignerPins(expectedSigner).contains(signerDigest.toLowerCase()) &&
       metadata['productName'] == windowsUpdateProductName &&
       metadata['fileDescription'] == windowsUpdateFileDescription &&
       metadata['originalFilename'] == windowsUpdateOriginalFilename &&
@@ -496,7 +506,7 @@ class AppUpdateService {
       {void Function(double)? onProgress}) async {
     _requireInstallAllowed();
     if (target.platform == 'windows' &&
-        !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(_windowsSignerSha256)) {
+        windowsSignerPins(_windowsSignerSha256).isEmpty) {
       throw const AppUpdateException(
           'Для этой сборки не настроена подпись установщика Windows.');
     }
@@ -550,17 +560,29 @@ $sig = Get-AuthenticodeSignature -LiteralPath $env:OKSANA_UPDATE_FILE
 if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { exit 1 }
 $hash = [Security.Cryptography.SHA256]::Create().ComputeHash($sig.SignerCertificate.RawData)
 $info = (Get-Item -LiteralPath $env:OKSANA_UPDATE_FILE).VersionInfo
+$inPlace = $false
+try {
+  $entry = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{E57CD1A2-A7D6-4EC3-B74B-12B927D88716}_is1' -ErrorAction Stop
+  $registered = $entry.InstallLocation
+  if (-not $registered) { $registered = $entry.'Inno Setup: App Path' }
+  if ($registered) {
+    $registeredExe = [IO.Path]::GetFullPath((Join-Path $registered 'oksana_vpn_desktop.exe'))
+    $inPlace = $registeredExe -ieq [IO.Path]::GetFullPath($env:OKSANA_CURRENT_EXE)
+  }
+} catch { $inPlace = $false }
 @{
   signerSha256 = [BitConverter]::ToString($hash).Replace('-', '')
   productName = $info.ProductName
   fileDescription = $info.FileDescription
   originalFilename = $info.OriginalFilename
   productVersion = $info.ProductVersion
+  installedInPlace = $inPlace
 } | ConvertTo-Json -Compress
 '''
               ],
               environment: {
-                'OKSANA_UPDATE_FILE': file.path
+                'OKSANA_UPDATE_FILE': file.path,
+                'OKSANA_CURRENT_EXE': Platform.resolvedExecutable
               });
           Object? metadata;
           if (signature.exitCode == 0) {
@@ -576,8 +598,20 @@ $info = (Get-Item -LiteralPath $env:OKSANA_UPDATE_FILE).VersionInfo
                 'Подпись, продукт или версия установщика Windows не прошли проверку.');
           }
           _requireInstallAllowed();
-          await Process.start(file.path, const [],
-              mode: ProcessStartMode.detached);
+          if (isWindowsInPlaceUpgrade(metadata)) {
+            await handoffWindowsUpgrade(
+              powershell:
+                  '$windowsRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+              installer: file,
+              expectedHash: release.sha256Digest,
+              signerPins: _windowsSignerSha256,
+              expectedVersion: release.version.toString(),
+            );
+          } else {
+            // Portable or unknown registration: use normal initial installation.
+            await Process.start(file.path, const [],
+                mode: ProcessStartMode.detached);
+          }
         case 'macos':
           // Network downloads created by dart:io do not acquire a Finder
           // quarantine automatically. Preserve normal Gatekeeper behavior.

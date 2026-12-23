@@ -26,6 +26,19 @@ QuickActionsChannel::QuickActionsChannel(flutter::FlutterEngine* engine,
     } else if (call.method_name() == "unready") {
       ready_ = false;
       can_connect_ = false;
+    } else if (call.method_name() == "closeForUpdate") {
+      if (!ready_ || phase_ != "disconnected") {
+        result->Success(flutter::EncodableValue(false));
+        return;
+      }
+      // Normal application shutdown only; no process termination or helper stop.
+      ready_ = false;
+      can_connect_ = false;
+      UpdateIcon();
+      const bool posted = PostMessageW(window_, WM_CLOSE, 0, 0) != FALSE;
+      if (!posted) ready_ = true;
+      result->Success(flutter::EncodableValue(posted));
+      return;
     } else if (call.method_name() == "update") {
       const auto* values = call.arguments()
                                ? std::get_if<flutter::EncodableMap>(call.arguments())

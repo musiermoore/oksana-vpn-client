@@ -250,6 +250,16 @@ void main() {
     expect(matchesWindowsUpdateInstaller(null, release, windows, pin), isFalse);
   });
 
+  test('Windows release signer pins support only explicit planned rollover',
+      () {
+    final oldPin = List.filled(64, 'a').join();
+    final newPin = List.filled(64, 'b').join();
+    expect(windowsSignerPins('$oldPin,$newPin'), {oldPin, newPin});
+    expect(windowsSignerPins('$oldPin,invalid'), isEmpty);
+    expect(windowsSignerPins('$oldPin,'), isEmpty);
+    expect(windowsSignerPins(''), isEmpty);
+  });
+
   test('VPN install guard blocks before network and native permission requests',
       () async {
     final service = AppUpdateService(

@@ -26,6 +26,7 @@ import '../services/subscription_fallback.dart';
 import '../services/subscription_profile_cache.dart';
 import '../services/profile_import_parser.dart';
 import '../services/system_quick_actions.dart';
+import '../services/windows_update_handoff.dart';
 import '../widgets/profile_import_input_actions.dart';
 import '../vpn/vpn_runtime.dart';
 import '../vpn/vpn_diagnostic.dart';
@@ -1066,6 +1067,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   }
 
   Future<void> _toggleConnection() async {
+    if (windowsUpdateHandoffActive) return;
     if (!_connectionSettingsLoaded) {
       _showMessage('Загружаем настройки подключения…');
       return;
@@ -2005,6 +2007,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   }
 
   bool get _canQuickConnect =>
+      !windowsUpdateHandoffActive &&
       _connectionSettingsLoaded &&
       !_switchingServer &&
       !_connectionOperation &&
