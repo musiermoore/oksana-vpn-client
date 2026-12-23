@@ -1,104 +1,131 @@
-# Oksana VPN Desktop
+# Oksana VPN Client
 
-Flutter client for macOS ARM64, Windows x64, and Android. The Vue application in `../oksana-vpn-ui` remains the design and API reference for the Web and Telegram Mini App.
+Flutter-клиент для macOS ARM64, Windows x64 и Android 8+. VPN работает на Xray-core. Веб-приложение и Telegram Mini App находятся отдельно в `../oksana-vpn-ui`; серверная часть и админка не входят в этот репозиторий. Linux, iOS и Windows ARM64 пока не поддерживаются.
 
-## Current scope
+## Как пользоваться
 
-- Subscription UUID entry and profile download from `https://connect.oksana1984.ru/app?token=<UUID>`.
-- Server/profile selection and VPN controls.
-- Local Xray SOCKS/HTTP proxy mode. It exposes the profile's local proxy endpoints and does not change system-wide proxy settings.
-- TUN mode through Xray's native macOS `utun` inbound and Windows Wintun adapter.
-- Android TUN through `VpnService` with bundled Xray and a foreground notification.
-- Xray routing templates with domain, IP, port, and process rules. Process rules are serialized for Xray on Windows/Linux; the current macOS client reports them as unsupported.
+1. Войдите в аккаунт через Telegram или логин/пароль, либо откройте бесплатную подписку без авторизации.
+2. На вкладке **Подписки** выберите источник, на **Главной** — нужный конфиг и нажмите подключение.
+3. Для системного трафика используйте TUN. При первом запуске Android запрашивает VPN-разрешение, macOS и Windows — системное разрешение администратора. Режим локального прокси только открывает SOCKS/HTTP на loopback, не меняя системные настройки прокси.
+4. Настройки доступны через одинаковый заголовок с логотипом и шестерёнкой на страницах «Главная», «Подписки» и «Профиль».
+5. При ошибке нажмите **Подробнее**. Диагностический блок можно развернуть и скопировать целиком. Он содержит этап, код и безопасную причину ошибки, а не ключи или сырые конфиги.
 
-## Run locally
+## Возможности
 
-Requirements: Flutter, Xcode, and Xray-core with its geodata installed (`brew install xray`). From this directory:
+### Подписки и конфиги
+
+- «Основная подписка» связана с аккаунтом и загружается с `https://connect.oksana1984.ru/app?token=<UUID>`.
+- Встроенная бесплатная подписка (`https://connect.oksana1984.ru/free`) присутствует всегда: автоматически добавляется и обновляется, не удаляется. Вход через Free выбирает именно её, а не первый ответ другого источника. Отдельная регистрация не нужна.
+- Можно добавлять несколько сторонних HTTPS-подписок, сортировать и группировать конфиги, выбирать избранное, видеть метаданные подписки (срок, трафик, лимит устройств и ссылки, если предоставлены сервером).
+- Импорт VLESS, VMess, Trojan, Xray JSON и списков ключей (включая base64): вставка, буфер обмена, локальный файл, QR-изображение. Камера не используется. Локальные конфиги хранятся защищённо и не требуют сети для загрузки.
+- Последние успешно загруженные профили доступны из защищённого ограниченного кэша до 7 дней с учётом срока подписки. При подтверждённом отказе в доступе, удалении источника или выходе из аккаунта соответствующий кэш очищается. Кэш не продлевает права доступа и не гарантирует, что сервер продолжает работать.
+- Резервный HTTPS-адрес источника можно задать для сторонней подписки; используется при временной ошибке (сеть, 408, 429, 5xx), а не после отказа в доступе. Учётные данные не переносятся на другой адрес автоматически. Для Free/Main резервный адрес возможен только через доверенную конфигурацию сборки.
+
+### Подключение и проверка сети
+
+- TUN и локальный SOCKS/HTTP прокси, в том числе локальная SOCKS5-аутентификация.
+- В настройках можно включить автоматический выбор быстрейшего рабочего конфига, переподключение при сбое и переключение на запасной конфиг. **Все три выключены по умолчанию.** Выбор и замена ограничены выбранной подпиской, используются HTTP-проверки. Автовосстановление не продолжается после намеренного отключения и не гарантирует подключение после закрытия приложения или перезагрузки ОС.
+- Проверка задержки отдельного конфига, группы или списка. В **Настройки → Ping** задаётся адрес HTTP-проверки (по умолчанию `https://connectivitycheck.gstatic.com/generate_204`). HTTP-запрос проверяет прохождение через тестовый прокси; TCP и ICMP проверяют адрес самого VPN-сервера.
+- Проверка текущего соединения: IP, страна, доступность. Только после согласия выполняется запрос к `ipwho.is`. Результат отражает маршрут конкретного запроса (split routing может направить его напрямую), не является проверкой всех утечек. В режиме прокси нужен активный локальный HTTP-вход, без него прямой запрос не подставляется.
+
+### Маршрутизация и DNS
+
+- Шаблоны Xray с доменами, IP, портами, сетями и приложениями; режимы «только перечисленные» / «кроме перечисленных», импорт JSON, GeoIP/GeoSite, FakeDNS, split DNS.
+- Глобальный DNS, выбор серверов с отображением адреса, собственные DoH/IP/резервные DNS. DNS активного шаблона имеет приоритет. Bootstrap IP — известный IP для первичного разрешения имени DoH-сервера; это не цель Ping.
+- Android: package name (например `com.android.chrome`), разрешённые/исключённые приложения; смешанные правила требуют Android 11+, существуют ограничения FakeDNS в Xray. Системное исключение приложения имеет приоритет. Windows: routing по именам процессов (например `chrome.exe`), без Android-списка исключений. macOS: маршрутизация по процессам не поддерживается.
+
+### Системные функции и безопасность
+
+- Windows tray и macOS menu bar доступны, пока приложение работает; Android Quick Settings tile и действие отключения в foreground notification. Без выбранного доступного конфига Tile открывает приложение вместо автоматического подключения.
+- **Kill Switch на Android** — системный Always-on VPN + Block connections without VPN. Включается пользователем через настройки ОС. После перезагрузки или гибели процесса служба ждёт, пока пользователь откроет Oksana и подключит профиль; native-конфиг на диск не сохраняется. При подтверждённом Always-on прокси не заменяет TUN. На Windows/macOS настоящего crash-safe Kill Switch пока нет. Подробнее: [Kill Switch](docs/kill-switch.md), [Quick Actions](docs/system-quick-actions.md).
+- Android-уведомление может показывать примерные счётчики приложения, не точную статистику трафика VPN-сессии.
+- Светлая/тёмная и другие настройки темы. Диагностика хранит до 30 событий, показывает последние строки в компактном блоке и копирует весь безопасный отчёт: этап/причину/код, платформу, режим, тип подписки, доступные версии приложения/helper/core. Сырые stdout/stderr Xray и секреты не записываются.
+
+## Локальная разработка
+
+Из корня проекта:
 
 ```sh
 flutter pub get
+flutter devices
+```
+
+### macOS (Apple Silicon)
+
+Установите Flutter, Xcode и Homebrew Xray с geodata (`brew install xray`).
+
+```sh
 flutter run -d macos
 ```
 
-The Xcode build phase bundles Xray, geodata, and the helper. Set `XRAY_EXECUTABLE` and `XRAY_ASSET_DIR` as environment variables when packaging from non-default locations. The proxy runtime can also use `--dart-define=XRAY_EXECUTABLE=/opt/homebrew/bin/xray` for local development.
-
-Override the subscription endpoint at build time if needed:
+Xcode включает Xray, geodata и helper в приложение. Для нестандартных расположений задайте `XRAY_EXECUTABLE` и `XRAY_ASSET_DIR`; для локального proxy runtime также доступен Dart define `XRAY_EXECUTABLE`. Helper API сейчас v4, с проверяемым манифестом пакета. После изменения Swift/helper нужен полный перезапуск сборки, не Hot Reload. При необходимости клиент предложит штатное системное обновление helper. Не заменяйте установленный root helper вручную.
 
 ```sh
-flutter run -d macos --dart-define=SUBSCRIPTION_ENDPOINT=https://connect.oksana1984.ru/app
+bash scripts/build-macos.sh
+OKSANA_BUILD_UPDATE_DMG=1 bash scripts/build-macos.sh
 ```
 
-On Windows, install Flutter and Visual Studio Build Tools (or Visual Studio Community) with the **Desktop development with C++** workload and the **C++ ATL for x64/x86** component. VS Code is an editor and does not include these C++ build tools. The ATL headers are required by `flutter_secure_storage_windows`. Enable **Developer Mode** in Windows Settings so Flutter can create the symlinks required by plugins, then start the debug build from PowerShell:
+Приватная ad-hoc сборка не нотарифицирована и требует отдельного доверия к дистрибутиву; для публичной установки нужна нормальная подписанная/нотарифицированная сборка. Для доверенного локального файла, если это необходимо, получатель может снять quarantine вручную, указав фактический путь к `.app`. Перед выходом отключите VPN: LaunchDaemon и туннель могут остаться активными после закрытия UI. [Архитектура macOS TUN](docs/macos-tunnel.md).
+
+### Windows x64
+
+Установите Flutter, Visual Studio 2022 с **Desktop development with C++** и **C++ ATL for x64/x86**, включите Developer Mode для symlinks. VS Code сам по себе этих инструментов не содержит.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run-windows.ps1
+.\scripts\build-windows.ps1 -Architecture x64
+.\scripts\build-windows.ps1 -Architecture x64 -Installer
 ```
 
-This prepares the official Xray Windows x64 package (including `wintun.dll`), verifies its published SHA-256 digest, and starts the Windows desktop client. Proxy mode launches the bundled Xray process without administrator rights. TUN mode asks Windows for administrator consent and runs Xray through a fixed-operation companion; Xray manages its adapter, routes, DNS and leak-block filters. The companion accepts only `start`, `stop` and `status`, and does not log profile data or process output.
+Скрипты получают и проверяют Xray/Wintun; Flutter ищется в PATH, `FLUTTER_ROOT` или `../flutter`. Результаты релиза в `build/release/` (ZIP; EXE через Inno Setup 6). Для обновлений требуется подпись установщика. Если CMake сообщает о несовместимом предыдущем генераторе, `flutter clean` один раз; обычные проверки не требуют очистки. TUN использует отдельный фиксированный helper с UAC; перед выходом из приложения отключите VPN. Telegram callback открывает `oksanavpn://` через зарегистрированный пользовательский обработчик.
 
-Windows TUN requires a profile or DNS setting that resolves to at least one IP address. Routing templates, custom DNS, local SOCKS authentication, imported profiles, Telegram login, and process routing rules are supported by the Windows runtime. Proxy mode remains app-local; choose TUN when system traffic should use the profile. Windows ARM64 is not supported yet.
+### Android
 
-The Windows runner implements the `oksanavpn/deep_links` channel for Telegram login, external HTTP(S) links, and JSON/text routing-template files. At app startup it registers the `oksanavpn://` URL handler for the current Windows user; no administrator prompt is required. Telegram's browser callback opens the app, which validates the ticket before completing sign-in. The macOS channel remains implemented by the macOS runner.
-
-The script finds Flutter on `PATH`, through `FLUTTER_ROOT`, or in a sibling `../flutter` folder. The release build script also prepares the same verified Xray/Wintun files before packaging.
-
-If Flutter reports that building with plugins requires symlink support, open Developer settings with `start ms-settings:developers`, turn on **Developer Mode**, and rerun the command. The package version notices from `flutter pub get` are informational; the project dependencies were resolved successfully.
-
-If CMake reports that the Visual Studio generator differs from the one used previously, run `flutter clean` once to clear generated build files, then rerun the Windows debug command.
-
-## Build and run on Android
-
-Use Flutter 3.50.0, Android SDK Platforms 35 and 36, NDK 28.2.13676358, CMake 3.22.1, and a JDK supported by Gradle 9.5 (for example Android Studio's JDK 25). The app supports Android 8.0 and newer. From the repository root, run the following commands.
+Flutter 3.50.0, Android SDK 35/36, build-tools 36, NDK 28.2.13676358, CMake 3.22.1, JDK для Gradle 9.5 (например 25). Только при необходимости APK:
 
 ```sh
-flutter pub get
+flutter run -d <android-device>
 flutter build apk --debug
 ```
 
-Install `build/app/outputs/flutter-apk/app-debug.apk` on a phone, or use `flutter run -d <android-device>`. The Android workflow also builds a debug APK on demand in GitHub Actions. For signed distribution, configure your Android release signing key separately.
+APK: `build/app/outputs/flutter-apk/app-debug.apk`. Gradle включает проверенные libXray и GeoIP/GeoSite. Release APK подпишите постоянным ключом вне Git. При переходе с debug-подписи на другой ключ Android может потребовать переустановку с потерей данных; не делайте это автоматически.
 
-The Android build downloads the pinned XTLS libXray archive and the GeoIP/GeoSite databases, verifies both archives against their published SHA-256 values, and packages them in the APK. The regular Flutter flows include sign-in with Telegram, subscription loading and imports, favorites, server checks, theme settings and routing-template import.
+### Конфигурация сборки
 
-Android prompts for VPN permission on the first TUN connection. The foreground notification offers a disconnect action. Proxy mode exposes the profile's SOCKS/HTTP ports on device loopback and leaves system routing alone. In TUN mode, the active routing template or global DNS setting configures Xray's DNS resolver. Without either, the app uses the profile's DNS or an encrypted fallback.
+Dart defines: `SUBSCRIPTION_ENDPOINT` (по умолчанию `/app` на connect.oksana1984.ru), `AUTH_API_BASE_URL` (по умолчанию `https://api.oksana1984.ru/api/v1`); `FREE_SUBSCRIPTION_FALLBACK` и `MAIN_SUBSCRIPTION_FALLBACK` — только доверенные HTTPS-адреса Oksana. Для обновлений `OKSANA_UPDATE_MANIFEST_URL` и `OKSANA_UPDATE_WINDOWS_SIGNER_SHA256`. Не помещайте токены или приватные ключи в defines, репозиторий, команды и отчёты.
 
-The notification also shows the selected profile and Android's per-app network speed counters when available. These counters include other network activity by the app and are not exact tunnel-only measurements. Always-on VPN and a kill switch are not supported by this application.
+## Обновления и релизы
 
-Use installed Android package names such as `com.android.chrome` in application-routing rules. Android handles allow-only and exclude lists directly. Templates that combine app rules with other conditions or actions use UID matching on Android 11 and newer. Bundled Xray has a known limitation with FakeDNS in those mixed templates. See [Xray's Android process matching issue](https://github.com/XTLS/Xray-core/issues/7617).
+Ручная проверка в настройках, автоматическая при запуске/возврате release-клиента (не чаще 12 часов). Без настроенного HTTPS-манифеста обновления не выполняются. Пользователь подтверждает установку; VPN должен быть подтверждённо отключён, без переходных состояний/восстановления. Android проверяет пакет, сертификат и версию APK перед штатной установкой. Windows проверяет подпись издателя, идентичность продукта и полную версию установщика. macOS проверяет DMG и предлагает ручную установку с обычным quarantine. Скрытого обновления и автоматического отключения VPN нет.
 
-In TUN mode, Android's excluded-app list bypasses the VPN independently of the active routing template. Application rules take precedence over other template rules, which are followed by the profile's routing rules. Xray's DNS interception and resolver rules are applied before these traffic rules. The application picker shows launchable apps; package names can also be entered manually. Windows supports application rules but not Android-style VPN exclusions, and macOS does not support process-based rules in this client.
+GitHub Actions в `musiermoore/oksana-vpn-client`: **Build and release Oksana VPN** (`.github/workflows/build-client-update.yml`) параллельно собирает:
 
-## Build a Windows release bundle
+| Платформа | Файл |
+| --- | --- |
+| Android universal (ARM64/ARM32/x86_64) | `oksana-vpn-android.apk` |
+| Windows x64 | `oksana-vpn-windows-x64-setup.exe` |
+| macOS ARM64 | `oksana-vpn-macos-arm64.dmg` |
 
-Windows executables must be compiled on Windows. Install Flutter 3.35.7 and Visual Studio 2022 with the **Desktop development with C++** workload and **C++ ATL for x64/x86**, then run PowerShell from the repository:
+Общий artifact `oksana-client-release` содержит все три файла и `manifest.json` с хэшами финальных файлов. Ручной запуск без `publish` только собирает; для публикации необходимо отдельно отметить `publish=true` либо отправить точный version tag `vX.Y.Z+build` из истории `main`. Версия берётся из `pubspec.yaml`; готовый релиз не перезаписывается, draft становится latest только после загрузки всех артефактов. Старые debug Android / portable Windows workflows остаются ручными. Пока GitHub-репозиторий/релизы приватные, клиент не может получить их анонимно; токены GitHub в сборку не добавляются. Требования к ключам, переменным, хосту и выпуску: [инструкция обновлений](docs/app-updates.md).
 
-```powershell
-./scripts/build-windows.ps1 -Architecture x64
-```
+## Проверки и архитектура
 
-The script writes `build/release/oksana-vpn-windows-x64.zip`. The same build runs on GitHub Actions through **Windows release build** (manually from Actions or when a `v*` tag is pushed).
-
-This packages the Flutter app, the fixed-operation TUN companion, and Xray/Wintun runtime. The first TUN connection in each Windows logon session shows a Windows administrator consent prompt. The tunnel remains managed by the helper if the UI closes; stop it in the app before exiting. Windows ARM64 and installer signing are still future work.
-
-## Process routing
-
-In a routing template, add an **Application** rule and enter the process name, such as `chrome` or `Telegram`. Xray matches process names case-sensitively; on Windows its process matcher treats `chrome` and `chrome.exe` as the same name. Choose **Direct** to exclude an app while the template's default is **VPN**, or choose **VPN** for an app while the default is **Direct**. The built-in presets **VPN except listed** and **VPN only listed** set those defaults for all listed rules.
-
-Xray documents process matching for Windows and Linux. The macOS client rejects enabled templates with process rules because its Xray process lookup is unsupported there. See [Xray routing](https://github.com/XTLS/Xray-docs-next/blob/main/docs/en/config/routing.md#ruleobject).
-
-## First use on a friend's Mac
-
-This private, unnotarized build does not require a paid Apple Developer account. After downloading and extracting `oksana_vpn_desktop.app` into Downloads, the recipient runs this one command in Terminal to clear the download quarantine and open the app:
+Запускайте только тесты затронутой функциональности, например:
 
 ```sh
-xattr -dr com.apple.quarantine "$HOME/Downloads/oksana_vpn_desktop.app" && open "$HOME/Downloads/oksana_vpn_desktop.app"
+flutter test --no-pub test/connection_policy_test.dart test/free_subscription_test.dart
+flutter test --no-pub test/subscription_cache_integration_test.dart test/subscription_profile_cache_test.dart
+flutter test --no-pub test/profile_import_test.dart test/profile_import_integration_test.dart
+flutter test --no-pub test/profile_ping_settings_test.dart test/global_dns_settings_screen_test.dart
+flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart
+flutter test --no-pub test/kill_switch_settings_screen_test.dart test/system_quick_actions_test.dart
 ```
 
-The first time they turn on TUN, macOS shows one administrator authorization prompt. The app then installs the signed/bundled helper and Xray under `/Library/Application Support/OksanaVPN` and registers the LaunchDaemon. Later connect/disconnect actions stay in the app; no Terminal commands are needed. Proxy mode does not need the administrator helper.
+Для новых функций выполнены целевые Flutter-тесты, проверка synthetic-конфигов `xray run -test`, компиляция Kotlin и проверки Swift. Это не заменяет тест на реально подключённом устройстве: signed upgrade, аппаратный Android, Windows/macOS UI и tray, реальные маршруты/DNS leaks, sleep/wake и recovery после падения требуют отдельных проверок. Не запускайте полный build или тестовый VPN без необходимости.
 
-## Architecture and limitations
-
-The UUID is stored in macOS Keychain via `flutter_secure_storage`; fetched profiles stay in memory. The helper communicates only with the installing user through a permission-restricted local Unix socket. It changes and restores system DNS while the tunnel runs; Xray adds and removes system routes. A global DNS provider can be selected in Settings for TUN, while DNS configured by the active routing template takes precedence.
-
-TUN uses direct route-table management rather than Apple's Network Extension. The helper checks that Xray creates a new `utun` interface before reporting the tunnel as running, but real traffic, DNS leak, sleep/wake, crash recovery, and stale-route behavior still require a smoke test on the target Mac. See [docs/macos-tunnel.md](docs/macos-tunnel.md) and [docs/architecture.md](docs/architecture.md).
-
-The helper remains running as a LaunchDaemon, and a tunnel can remain active if the UI app quits. Disconnect from the app before quitting. This private distribution approach is intended for a small trusted group, not public release; notarization and normal Gatekeeper distribution need a separate signed release process.
+- [Архитектура](docs/architecture.md)
+- [macOS TUN](docs/macos-tunnel.md)
+- [Kill Switch](docs/kill-switch.md)
+- [System quick actions](docs/system-quick-actions.md)
+- [Релизы и обновления](docs/app-updates.md)
+- [Правила разработки](AGENTS.md)
