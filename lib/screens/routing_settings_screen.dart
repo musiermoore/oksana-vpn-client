@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../app_theme.dart';
 import '../models/vpn_routing_settings.dart';
 import '../services/routing_template_importer.dart';
+import '../widgets/settings_action_card.dart';
 
 const _routingImportChannel = MethodChannel('oksanavpn/deep_links');
 
@@ -17,9 +18,11 @@ class RoutingSettingsScreen extends StatefulWidget {
   const RoutingSettingsScreen({
     super.key,
     required this.settings,
+    this.supportsAppRouting = false,
   });
 
   final VpnRoutingSettings settings;
+  final bool supportsAppRouting;
 
   @override
   State<RoutingSettingsScreen> createState() => _RoutingSettingsScreenState();
@@ -47,6 +50,7 @@ class _RoutingSettingsScreenState extends State<RoutingSettingsScreen> {
         enabled: _enabled,
         templates: List.unmodifiable(_templates),
         activeTemplateId: _activeTemplateId,
+        excludedApps: widget.settings.excludedApps,
       );
 
   bool get _hasChanges => _currentSettings.encode() != _initialSettings;
@@ -188,6 +192,7 @@ class _RoutingSettingsScreenState extends State<RoutingSettingsScreen> {
           isActive: _activeTemplateId == id,
           onChanged: _replaceTemplate,
           onSetActive: () => setState(() => _activeTemplateId = id),
+          supportsAppRouting: widget.supportsAppRouting,
         ),
       ),
     );
@@ -509,20 +514,8 @@ class _RoutingSettingsScreenState extends State<RoutingSettingsScreen> {
                               fontSize: 18, fontWeight: FontWeight.w700)),
                       const SizedBox(height: 8),
                       for (final template in _templates)
-                        Card(
-                          color: template.id == _activeTemplateId
-                              ? colors.primary.withValues(alpha: 0.08)
-                              : null,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(18),
-                            side: BorderSide(
-                              color: template.id == _activeTemplateId
-                                  ? AppTheme.primaryPressed
-                                  : colors.outlineVariant,
-                              width: template.id == _activeTemplateId ? 2 : 1,
-                            ),
-                          ),
-                          clipBehavior: Clip.antiAlias,
+                        SettingsActionCard(
+                          selected: template.id == _activeTemplateId,
                           child: ListTile(
                             onTap: () =>
                                 setState(() => _activeTemplateId = template.id),
@@ -637,12 +630,14 @@ class _RoutingTemplateDetailScreen extends StatefulWidget {
     required this.isActive,
     required this.onChanged,
     required this.onSetActive,
+    required this.supportsAppRouting,
   });
 
   final RoutingTemplate template;
   final bool isActive;
   final ValueChanged<RoutingTemplate> onChanged;
   final VoidCallback onSetActive;
+  final bool supportsAppRouting;
 
   @override
   State<_RoutingTemplateDetailScreen> createState() =>
@@ -660,9 +655,10 @@ class _RoutingTemplateDetailScreenState
   }
 
   Future<void> _addRule(RoutingAction action) async {
-    final rule = await showDialog<VpnRoutingRule>(
-      context: context,
-      builder: (_) => _AddRoutingRuleDialog(initialAction: action),
+    final rule = await Navigator.of(context).push<VpnRoutingRule>(
+      MaterialPageRoute(
+        builder: (_) => _RoutingRuleScreen(initialAction: action),
+      ),
     );
     if (rule == null || !mounted) return;
     final duplicate = _template.rules.any((existing) =>
@@ -691,15 +687,32 @@ class _RoutingTemplateDetailScreenState
         original.networks.isNotEmpty ||
         original.protocols.isNotEmpty ||
         original.processes.isNotEmpty;
-    final updated = await showDialog<VpnRoutingRule>(
-      context: context,
-      builder: (_) => structured
-          ? _EditStructuredRuleDialog(rule: original)
-          : _AddRoutingRuleDialog(
-              initialAction: original.action,
-              rule: original,
+    if (original.hasProcessTarget && !widget.supportsAppRouting) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text(
+            'Это импортированное правило недоступно на данном устройстве.'),
+      ));
+      return;
+    }
+    final updated = structured
+        ? await Navigator.of(context).push<VpnRoutingRule>(
+            MaterialPageRoute(
+              builder: (_) => _EditStructuredRuleScreen(
+                rule: original,
+                supportsAppRouting: widget.supportsAppRouting,
+              ),
             ),
-    );
+          )
+        : await Navigator.of(context).push<VpnRoutingRule>(
+            MaterialPageRoute(
+                builder: (_) => _RoutingRuleScreen(
+                      initialAction: original.action,
+                      rule: original,
+                      allowProcess:
+                          original.type == RoutingTargetType.process &&
+                              widget.supportsAppRouting,
+                    )),
+          );
     if (updated == null || !mounted) return;
     final rules = List<VpnRoutingRule>.of(_template.rules);
     final index = rules.indexWhere((rule) => identical(rule, original));
@@ -760,9 +773,10 @@ class _RoutingTemplateDetailScreenState
   }
 
   Future<void> _editDnsSettings() async {
-    final result = await showDialog<_RoutingDnsSettingsResult>(
-      context: context,
-      builder: (_) => _RoutingDnsSettingsDialog(template: _template),
+    final result = await Navigator.of(context).push<_RoutingDnsSettingsResult>(
+      MaterialPageRoute(
+        builder: (_) => _RoutingDnsSettingsScreen(template: _template),
+      ),
     );
     if (result == null || !mounted) return;
     final updated = _template.copyWith(
@@ -989,7 +1003,7 @@ class _RoutingTemplateDetailScreenState
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
                   children: [
-                    Card(
+                    SettingsActionCard(
                       child: ListTile(
                         leading: Icon(Icons.dns_rounded, color: colors.primary),
                         title: const Text('DNS и FakeDNS'),
@@ -1145,17 +1159,17 @@ class _RoutingDnsSettingsResult {
   final bool replaceDnsServers;
 }
 
-class _RoutingDnsSettingsDialog extends StatefulWidget {
-  const _RoutingDnsSettingsDialog({required this.template});
+class _RoutingDnsSettingsScreen extends StatefulWidget {
+  const _RoutingDnsSettingsScreen({required this.template});
 
   final RoutingTemplate template;
 
   @override
-  State<_RoutingDnsSettingsDialog> createState() =>
-      _RoutingDnsSettingsDialogState();
+  State<_RoutingDnsSettingsScreen> createState() =>
+      _RoutingDnsSettingsScreenState();
 }
 
-class _RoutingDnsSettingsDialogState extends State<_RoutingDnsSettingsDialog> {
+class _RoutingDnsSettingsScreenState extends State<_RoutingDnsSettingsScreen> {
   final _formKey = GlobalKey<FormState>();
   late RoutingDnsProvider _remoteProvider = _dnsProviderFor(
     widget.template.dnsSettings?.remoteProvider,
@@ -1346,70 +1360,80 @@ class _RoutingDnsSettingsDialogState extends State<_RoutingDnsSettingsDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return AlertDialog(
-      title: const Text('DNS и FakeDNS'),
-      content: SizedBox(
-        width: 440,
-        child: SingleChildScrollView(
-          child: Form(
-            key: _formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (_canEditServers) ...[
-                  Text(
-                    'Выберите отдельный DNS для сайтов через VPN и для прямого подключения.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 14),
-                  _providerField(remote: true),
-                  const SizedBox(height: 18),
-                  _providerField(remote: false),
-                ] else ...[
-                  Text(
-                    'Серверы DNS заданы в импортированном Xray JSON. Изменить их можно через «Редактировать JSON».',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-                const SizedBox(height: 8),
-                Text(
-                  'Настройки применяются к DNS-запросам, которые проходят через Xray. В режиме «Прокси» приложения должны отправлять DNS через локальный прокси.',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                      ),
-                ),
-                const SizedBox(height: 12),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Использовать FakeDNS'),
-                  subtitle: const Text(
-                    'Подменять DNS-ответы виртуальными IP, чтобы Xray мог восстановить домен.',
-                  ),
-                  value: _fakeDns,
-                  onChanged: (value) => setState(() => _fakeDns = value),
-                ),
-                if (_fakeDns) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'FakeDNS может оставить виртуальные адреса в системном кеше, а правила по IP могут видеть эти адреса вместо реальных.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
+    return Scaffold(
+      appBar: AppBar(title: const Text('DNS и FakeDNS')),
+      body: SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Form(
+              key: _formKey,
+              child: Column(children: [
+                Expanded(
+                    child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (_canEditServers) ...[
+                        Text(
+                          'Выберите отдельный DNS для сайтов через VPN и для прямого подключения.',
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
+                        const SizedBox(height: 14),
+                        _providerField(remote: true),
+                        const SizedBox(height: 18),
+                        _providerField(remote: false),
+                      ] else ...[
+                        Text(
+                          'Серверы DNS заданы в импортированном Xray JSON. Изменить их можно через «Редактировать JSON».',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      Text(
+                        'Настройки применяются к DNS-запросам, которые проходят через Xray. В режиме «Прокси» приложения должны отправлять DNS через локальный прокси.',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                      ),
+                      const SizedBox(height: 12),
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Использовать FakeDNS'),
+                        subtitle: const Text(
+                          'Подменять DNS-ответы виртуальными IP, чтобы Xray мог восстановить домен.',
+                        ),
+                        value: _fakeDns,
+                        onChanged: (value) => setState(() => _fakeDns = value),
+                      ),
+                      if (_fakeDns) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'FakeDNS может оставить виртуальные адреса в системном кеше, а правила по IP могут видеть эти адреса вместо реальных.',
+                          style:
+                              Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                        ),
+                      ],
+                    ],
                   ),
-                ],
-              ],
+                )),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                        onPressed: _submit, child: const Text('Сохранить')),
+                  ),
+                ),
+              ]),
             ),
           ),
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Отмена'),
-        ),
-        FilledButton(onPressed: _submit, child: const Text('Сохранить')),
-      ],
     );
   }
 }
@@ -1650,8 +1674,7 @@ class _RoutingChoiceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return Card(
-      clipBehavior: Clip.antiAlias,
+    return SettingsActionCard(
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         onTap: onTap,
@@ -1742,17 +1765,19 @@ IconData _targetIcon(RoutingTargetType type) => switch (type) {
       RoutingTargetType.process => Icons.apps_rounded,
     };
 
-class _AddRoutingRuleDialog extends StatefulWidget {
-  const _AddRoutingRuleDialog({required this.initialAction, this.rule});
+class _RoutingRuleScreen extends StatefulWidget {
+  const _RoutingRuleScreen(
+      {required this.initialAction, this.rule, this.allowProcess = false});
 
   final RoutingAction initialAction;
   final VpnRoutingRule? rule;
+  final bool allowProcess;
 
   @override
-  State<_AddRoutingRuleDialog> createState() => _AddRoutingRuleDialogState();
+  State<_RoutingRuleScreen> createState() => _RoutingRuleScreenState();
 }
 
-class _AddRoutingRuleDialogState extends State<_AddRoutingRuleDialog> {
+class _RoutingRuleScreenState extends State<_RoutingRuleScreen> {
   final _formKey = GlobalKey<FormState>();
   late final _valueController = TextEditingController(text: widget.rule?.value);
   late RoutingTargetType _type = widget.rule?.type ?? RoutingTargetType.domain;
@@ -1858,115 +1883,131 @@ class _AddRoutingRuleDialogState extends State<_AddRoutingRuleDialog> {
       RoutingTargetType.process => (
           'Имя процесса',
           'chrome или Telegram',
-          'Windows и Linux: точное имя процесса, регистр учитывается; .exe можно не указывать. В macOS текущая версия Xray не поддерживает поиск процессов.',
+          'Windows: точное имя процесса, регистр учитывается; .exe можно не указывать.',
         ),
     };
-    return AlertDialog(
-      title: Text(widget.rule == null ? 'Новое правило' : 'Изменить правило'),
-      content: Form(
-        key: _formKey,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text('Что делать',
-                  style: Theme.of(context).textTheme.labelLarge),
-            ),
-            Wrap(
-              spacing: 6,
-              children: [
-                for (final entry in const [
-                  (RoutingAction.block, 'Блок', Icons.block_rounded),
-                  (RoutingAction.proxy, 'Через VPN', Icons.shield_rounded),
-                  (
-                    RoutingAction.direct,
-                    'Напрямую',
-                    Icons.arrow_outward_rounded,
+    return Scaffold(
+      appBar: AppBar(
+          title:
+              Text(widget.rule == null ? 'Новое правило' : 'Изменить правило')),
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Form(
+              key: _formKey,
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Что делать',
+                        style: Theme.of(context).textTheme.labelLarge),
                   ),
-                ])
-                  _RoutingChoiceChip(
-                    label: entry.$2,
-                    icon: entry.$3,
-                    selected: _action == entry.$1,
-                    onSelected: () => setState(() => _action = entry.$1),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final entry in const [
+                        (RoutingAction.block, 'Блок', Icons.block_rounded),
+                        (
+                          RoutingAction.proxy,
+                          'Через VPN',
+                          Icons.shield_rounded
+                        ),
+                        (
+                          RoutingAction.direct,
+                          'Напрямую',
+                          Icons.arrow_outward_rounded,
+                        ),
+                      ])
+                        _RoutingChoiceChip(
+                          label: entry.$2,
+                          icon: entry.$3,
+                          selected: _action == entry.$1,
+                          onSelected: () => setState(() => _action = entry.$1),
+                        ),
+                    ],
                   ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text('Тип правила',
-                  style: Theme.of(context).textTheme.labelLarge),
-            ),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 6,
-              children: [
-                for (final entry in const [
-                  (
-                    RoutingTargetType.domain,
-                    'Сайт',
-                    Icons.language_rounded,
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Тип правила',
+                        style: Theme.of(context).textTheme.labelLarge),
                   ),
-                  (RoutingTargetType.ip, 'IP', Icons.dns_rounded),
-                  (
-                    RoutingTargetType.port,
-                    'Порт',
-                    Icons.settings_ethernet_rounded,
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final entry in [
+                        (
+                          RoutingTargetType.domain,
+                          'Сайт',
+                          Icons.language_rounded,
+                        ),
+                        (RoutingTargetType.ip, 'IP', Icons.dns_rounded),
+                        (
+                          RoutingTargetType.port,
+                          'Порт',
+                          Icons.settings_ethernet_rounded,
+                        ),
+                        if (widget.allowProcess)
+                          (
+                            RoutingTargetType.process,
+                            'Приложение',
+                            Icons.apps_rounded,
+                          ),
+                      ])
+                        _RoutingChoiceChip(
+                          label: entry.$2,
+                          icon: entry.$3,
+                          selected: _type == entry.$1,
+                          onSelected: () => setState(() => _type = entry.$1),
+                        ),
+                    ],
                   ),
-                  (
-                    RoutingTargetType.process,
-                    'Приложение',
-                    Icons.apps_rounded,
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _valueController,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      labelText: label,
+                      hintText: hint,
+                      helperText: helperText,
+                      helperMaxLines: 3,
+                    ),
+                    validator: _validateValue,
+                    onFieldSubmitted: (_) => _submit(),
                   ),
-                ])
-                  _RoutingChoiceChip(
-                    label: entry.$2,
-                    icon: entry.$3,
-                    selected: _type == entry.$1,
-                    onSelected: () => setState(() => _type = entry.$1),
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    onPressed: _submit,
+                    child: Text(widget.rule == null ? 'Добавить' : 'Применить'),
                   ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _valueController,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: label,
-                hintText: hint,
-                helperText: helperText,
+                ],
               ),
-              validator: _validateValue,
-              onFieldSubmitted: (_) => _submit(),
             ),
-          ],
+          ),
         ),
       ),
-      actions: [
-        TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Отмена')),
-        FilledButton(
-            onPressed: _submit,
-            child: Text(widget.rule == null ? 'Добавить' : 'Применить')),
-      ],
     );
   }
 }
 
-class _EditStructuredRuleDialog extends StatefulWidget {
-  const _EditStructuredRuleDialog({required this.rule});
+class _EditStructuredRuleScreen extends StatefulWidget {
+  const _EditStructuredRuleScreen(
+      {required this.rule, required this.supportsAppRouting});
 
   final VpnRoutingRule rule;
+  final bool supportsAppRouting;
 
   @override
-  State<_EditStructuredRuleDialog> createState() =>
-      _EditStructuredRuleDialogState();
+  State<_EditStructuredRuleScreen> createState() =>
+      _EditStructuredRuleScreenState();
 }
 
-class _EditStructuredRuleDialogState extends State<_EditStructuredRuleDialog> {
+class _EditStructuredRuleScreenState extends State<_EditStructuredRuleScreen> {
   late final _domains =
       TextEditingController(text: widget.rule.domains.join('\n'));
   late final _ips = TextEditingController(text: widget.rule.ips.join('\n'));
@@ -2047,97 +2088,100 @@ class _EditStructuredRuleDialogState extends State<_EditStructuredRuleDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Изменить правило'),
-        content: SizedBox(
-          width: 440,
-          child: SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text('Маршрут',
-                    style: Theme.of(context).textTheme.labelLarge),
-              ),
-              Wrap(
-                spacing: 6,
-                children: [
-                  for (final entry in const [
-                    (RoutingAction.block, 'Блок', Icons.block_rounded),
-                    (RoutingAction.proxy, 'Через VPN', Icons.shield_rounded),
-                    (
-                      RoutingAction.direct,
-                      'Напрямую',
-                      Icons.arrow_outward_rounded,
-                    ),
-                  ])
-                    _RoutingChoiceChip(
-                      label: entry.$2,
-                      icon: entry.$3,
-                      selected: _action == entry.$1,
-                      onSelected: () => setState(() => _action = entry.$1),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                  'Условия разных типов должны совпасть одновременно. Каждый сайт, IP, порт или процесс укажите с новой строки.',
-                  style: Theme.of(context).textTheme.bodySmall),
-              TextField(
-                  controller: _domains,
-                  minLines: 1,
-                  maxLines: 4,
-                  decoration:
-                      const InputDecoration(labelText: 'Сайты и домены')),
-              TextField(
-                  controller: _ips,
-                  minLines: 1,
-                  maxLines: 4,
-                  decoration:
-                      const InputDecoration(labelText: 'IP-адреса и сети')),
-              TextField(
-                  controller: _ports,
-                  minLines: 1,
-                  maxLines: 4,
-                  decoration: const InputDecoration(labelText: 'Порты')),
-              TextField(
-                  controller: _networks,
-                  decoration: const InputDecoration(
-                      labelText: 'Сеть', hintText: 'tcp, udp')),
-              TextField(
-                  controller: _protocols,
-                  decoration: const InputDecoration(
-                      labelText: 'Протоколы', hintText: 'http, tls, quic')),
-              TextField(
-                  controller: _processes,
-                  minLines: 1,
-                  maxLines: 4,
-                  decoration: Platform.isAndroid
-                      ? const InputDecoration(
-                          labelText: 'Имена пакетов',
-                          hintText: 'com.android.chrome',
-                          helperText: 'Для приложений на этом устройстве.',
-                        )
-                      : const InputDecoration(
-                          labelText: 'Процессы',
-                          hintText: 'chrome, Telegram',
-                          helperText:
-                              'Windows/Linux: точные имена. .exe можно не указывать.',
-                        )),
-              if (_error != null)
-                Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(_error!,
-                        style: TextStyle(
-                            color: Theme.of(context).colorScheme.error))),
-            ]),
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Изменить правило')),
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: ListView(padding: const EdgeInsets.all(16), children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('Маршрут',
+                      style: Theme.of(context).textTheme.labelLarge),
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final entry in const [
+                      (RoutingAction.block, 'Блок', Icons.block_rounded),
+                      (RoutingAction.proxy, 'Через VPN', Icons.shield_rounded),
+                      (
+                        RoutingAction.direct,
+                        'Напрямую',
+                        Icons.arrow_outward_rounded,
+                      ),
+                    ])
+                      _RoutingChoiceChip(
+                        label: entry.$2,
+                        icon: entry.$3,
+                        selected: _action == entry.$1,
+                        onSelected: () => setState(() => _action = entry.$1),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                    widget.supportsAppRouting
+                        ? 'Условия разных типов должны совпасть одновременно. Каждый сайт, IP, порт или процесс укажите с новой строки.'
+                        : 'Условия разных типов должны совпасть одновременно. Каждый сайт, IP или порт укажите с новой строки.',
+                    style: Theme.of(context).textTheme.bodySmall),
+                TextField(
+                    controller: _domains,
+                    minLines: 1,
+                    maxLines: 4,
+                    decoration:
+                        const InputDecoration(labelText: 'Сайты и домены')),
+                TextField(
+                    controller: _ips,
+                    minLines: 1,
+                    maxLines: 4,
+                    decoration:
+                        const InputDecoration(labelText: 'IP-адреса и сети')),
+                TextField(
+                    controller: _ports,
+                    minLines: 1,
+                    maxLines: 4,
+                    decoration: const InputDecoration(labelText: 'Порты')),
+                TextField(
+                    controller: _networks,
+                    decoration: const InputDecoration(
+                        labelText: 'Сеть', hintText: 'tcp, udp')),
+                TextField(
+                    controller: _protocols,
+                    decoration: const InputDecoration(
+                        labelText: 'Протоколы', hintText: 'http, tls, quic')),
+                if (widget.supportsAppRouting)
+                  TextField(
+                      controller: _processes,
+                      minLines: 1,
+                      maxLines: 4,
+                      decoration: Platform.isAndroid
+                          ? const InputDecoration(
+                              labelText: 'Имена пакетов',
+                              hintText: 'com.android.chrome',
+                              helperText: 'Для приложений на этом устройстве.',
+                            )
+                          : const InputDecoration(
+                              labelText: 'Процессы',
+                              hintText: 'chrome, Telegram',
+                              helperText:
+                                  'Windows: точные имена. .exe можно не указывать.',
+                            )),
+                if (_error != null)
+                  Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(_error!,
+                          style: TextStyle(
+                              color: Theme.of(context).colorScheme.error))),
+                const SizedBox(height: 24),
+                FilledButton(
+                    onPressed: _submit, child: const Text('Применить')),
+              ]),
+            ),
           ),
         ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Отмена')),
-          FilledButton(onPressed: _submit, child: const Text('Применить')),
-        ],
       );
 }
 

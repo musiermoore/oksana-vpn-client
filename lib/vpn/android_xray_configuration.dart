@@ -57,7 +57,32 @@ class AndroidXrayConfiguration {
             !rule.hasDomainTarget &&
             rule.ips.isEmpty &&
             rule.ports.isEmpty &&
-            rule.networks.isEmpty);
+            rule.networks.isEmpty &&
+            rule.protocols.isEmpty);
+    final excludedApps = routing.excludedApps
+        .map((name) => name.trim())
+        .where((name) => name.isNotEmpty)
+        .toSet();
+    final platformApps = usePlatformAppFilter
+        ? appRules
+            .expand((rule) =>
+                rule.processes.isEmpty ? [rule.value] : rule.processes)
+            .map((name) => name.trim())
+            .where((name) => name.isNotEmpty)
+            .toSet()
+        : <String>{};
+    final allowApps =
+        usePlatformAppFilter && template.defaultAction == RoutingAction.direct;
+    if (allowApps) {
+      platformApps.removeAll(excludedApps);
+      if (platformApps.isEmpty) {
+        throw const VpnRuntimeException(
+          'Все приложения из списка VPN исключены. Измените список приложений.',
+        );
+      }
+    } else {
+      platformApps.addAll(excludedApps);
+    }
     final inbounds = <Map<String, dynamic>>[];
     final tags = sourceInbounds
         .map((inbound) => inbound['tag'])
@@ -162,14 +187,9 @@ class AndroidXrayConfiguration {
       'tun': tun,
       'ports': ports.toList(),
       if (mixedAppRules) 'processRules': true,
-      if (usePlatformAppFilter) ...{
-        'allowApps': template.defaultAction == RoutingAction.direct,
-        'apps': appRules
-            .expand((rule) =>
-                rule.processes.isEmpty ? [rule.value] : rule.processes)
-            .map((name) => name.trim())
-            .toSet()
-            .toList(),
+      if (tun && platformApps.isNotEmpty) ...{
+        'allowApps': allowApps,
+        'apps': platformApps.toList(),
       },
     };
   }

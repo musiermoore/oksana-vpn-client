@@ -471,12 +471,16 @@ class VpnRoutingSettings {
     List<VpnRoutingRule> rules = const [],
     this.templates = const [],
     this.activeTemplateId,
+    this.excludedApps = const [],
   })  : _legacyMode = mode,
         _legacyRules = rules;
 
   final bool enabled;
   final List<RoutingTemplate> templates;
   final String? activeTemplateId;
+
+  /// Android packages excluded from the VPN independently of routing templates.
+  final List<String> excludedApps;
   final VpnRoutingMode _legacyMode;
   final List<VpnRoutingRule> _legacyRules;
 
@@ -522,6 +526,7 @@ class VpnRoutingSettings {
         'enabled': enabled,
         'activeTemplateId': activeTemplateId,
         'templates': templates.map((template) => template.toJson()).toList(),
+        if (excludedApps.isNotEmpty) 'excludedApps': excludedApps,
       };
 
   String encode() => jsonEncode(toJson());
@@ -531,6 +536,7 @@ class VpnRoutingSettings {
       final decoded = jsonDecode(value);
       if (decoded is! Map) return const VpnRoutingSettings();
       final enabled = decoded['enabled'] == true;
+      final excludedApps = _stringList(decoded['excludedApps']);
       final rawTemplates = decoded['templates'];
       if (rawTemplates is List) {
         final templates = rawTemplates
@@ -542,6 +548,7 @@ class VpnRoutingSettings {
           enabled: enabled,
           templates: templates,
           activeTemplateId: activeId is String ? activeId : null,
+          excludedApps: excludedApps,
         );
       }
 
@@ -555,7 +562,11 @@ class VpnRoutingSettings {
               .whereType<VpnRoutingRule>()
               .toList()
           : const <VpnRoutingRule>[];
-      return VpnRoutingSettings(enabled: enabled, mode: mode, rules: rules);
+      return VpnRoutingSettings(
+          enabled: enabled,
+          mode: mode,
+          rules: rules,
+          excludedApps: excludedApps);
     } on FormatException {
       return const VpnRoutingSettings();
     }

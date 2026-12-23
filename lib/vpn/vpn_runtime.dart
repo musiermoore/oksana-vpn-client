@@ -41,6 +41,23 @@ abstract interface class VpnConnectivityProbe {
   Future<int> probeConnectivity(SubscriptionProfile profile, Uri testUri);
 }
 
+/// Optional platform features beyond the basic connection modes.
+abstract interface class VpnPlatformFeatures {
+  bool get supportsAppRouting;
+  bool get supportsAppExclusions;
+}
+
+class VpnApplication {
+  const VpnApplication({required this.id, required this.name});
+
+  final String id;
+  final String name;
+}
+
+abstract interface class VpnApplicationCatalog {
+  Future<List<VpnApplication>> installedApplications();
+}
+
 class VpnRuntimeException implements Exception {
   const VpnRuntimeException(this.message);
 

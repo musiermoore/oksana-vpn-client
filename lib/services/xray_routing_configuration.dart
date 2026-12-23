@@ -120,10 +120,14 @@ class XrayRoutingConfiguration {
     };
     final dnsResolverRules =
         XrayDnsConfiguration.resolverRoutingRules(template, targetForAction);
+    // Application-specific rules take precedence over general template rules.
+    // Keep the relative order within each group, including imported conditions.
+    final appRules = template.rules.where((rule) => rule.hasProcessTarget);
+    final otherRules = template.rules.where((rule) => !rule.hasProcessTarget);
     routing['rules'] = <Map<String, dynamic>>[
       ...dnsRoutingRules,
       ...dnsResolverRules,
-      for (final rule in template.rules)
+      for (final rule in [...appRules, ...otherRules])
         _toXrayRule(rule, targetForAction[rule.action]!, inboundTags),
       ...profileRules,
       {

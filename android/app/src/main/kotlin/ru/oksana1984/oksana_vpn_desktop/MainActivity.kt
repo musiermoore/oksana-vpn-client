@@ -168,6 +168,21 @@ class MainActivity : FlutterActivity() {
                 if (config == null || url == null) result.success(-1)
                 else XrayProbeService.probe(this, config, url) { result.success(it) }
             }
+            "installedApps" -> {
+                fileWorker.execute {
+                    val apps = runCatching {
+                        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        @Suppress("DEPRECATION")
+                        packageManager.queryIntentActivities(query, 0)
+                            .distinctBy { it.activityInfo.packageName }
+                            .map { mapOf("id" to it.activityInfo.packageName, "name" to it.loadLabel(packageManager).toString()) }
+                            .sortedBy { it["name"]?.lowercase() }
+                    }
+                    handler.post {
+                        apps.fold({ result.success(it) }, { result.error("apps", null, null) })
+                    }
+                }
+            }
             else -> result.notImplemented()
         }
     }
@@ -184,6 +199,7 @@ class MainActivity : FlutterActivity() {
         }
         val request = VpnRequest(
             config = config,
+            profileName = call.argument<String>("profileName")?.take(100).orEmpty(),
             tun = call.argument<Boolean>("tun") == true,
             ports = call.argument<List<Int>>("ports").orEmpty(),
             apps = call.argument<List<String>>("apps").orEmpty(),

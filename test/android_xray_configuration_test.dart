@@ -103,6 +103,97 @@ void main() {
         false);
   });
 
+  test('exclusions apply even when template routing is disabled', () {
+    final request = prepare(
+      VpnMode.tun,
+      const VpnRoutingSettings(excludedApps: ['com.example.app']),
+    );
+    expect(request['allowApps'], false);
+    expect(request['apps'], ['com.example.app']);
+    expect(request['processRules'], isNull);
+    expect(
+        VpnRoutingSettings.decode(
+          const VpnRoutingSettings(excludedApps: ['com.example.app']).encode(),
+        ).excludedApps,
+        ['com.example.app']);
+  });
+
+  test('exclusions are removed from an Android allowlist', () {
+    final request = prepare(
+      VpnMode.tun,
+      const VpnRoutingSettings(
+        enabled: true,
+        excludedApps: ['com.android.chrome'],
+        templates: [
+          RoutingTemplate(
+            id: 'list',
+            name: 'Apps',
+            defaultAction: RoutingAction.direct,
+            rules: [
+              appRule,
+              VpnRoutingRule(
+                type: RoutingTargetType.process,
+                value: 'com.example.other',
+                action: RoutingAction.proxy,
+              )
+            ],
+          )
+        ],
+      ),
+    );
+    expect(request['allowApps'], true);
+    expect(request['apps'], ['com.example.other']);
+  });
+
+  test('an empty effective allowlist cannot silently capture all apps', () {
+    expect(
+      () => prepare(
+          VpnMode.tun,
+          const VpnRoutingSettings(
+            enabled: true,
+            excludedApps: ['com.android.chrome'],
+            templates: [
+              RoutingTemplate(
+                id: 'list',
+                name: 'Apps',
+                defaultAction: RoutingAction.direct,
+                rules: [appRule],
+              )
+            ],
+          )),
+      throwsA(isA<VpnRuntimeException>()),
+    );
+  });
+
+  test('application rules precede general rules and profile rules', () {
+    final request = prepare(
+        VpnMode.tun,
+        const VpnRoutingSettings(
+          enabled: true,
+          templates: [
+            RoutingTemplate(
+              id: 'mixed',
+              name: 'Mixed',
+              rules: [
+                VpnRoutingRule(
+                    type: RoutingTargetType.port,
+                    value: '443',
+                    action: RoutingAction.direct),
+                appRule,
+              ],
+            )
+          ],
+        ));
+    final rules = (jsonDecode(request['config']! as String) as Map)['routing']
+        ['rules'] as List;
+    final appIndex = rules.indexWhere((rule) => rule['process'] != null);
+    final portIndex = rules.indexWhere((rule) => rule['port'] == '443');
+    final profileIndex = rules.indexWhere(
+        (rule) => (rule['ip'] as List?)?.contains('geoip:private') == true);
+    expect(appIndex, lessThan(portIndex));
+    expect(portIndex, lessThan(profileIndex));
+  });
+
   test('mixed application rules are sent to the UID matcher in TUN', () {
     const routing = VpnRoutingSettings(
       enabled: true,
@@ -132,5 +223,27 @@ void main() {
         true);
     expect(() => prepare(VpnMode.proxy, routing),
         throwsA(isA<VpnRuntimeException>()));
+  });
+
+  test('exclusions still bypass mixed application and config rules', () {
+    final request = prepare(
+        VpnMode.tun,
+        const VpnRoutingSettings(
+          enabled: true,
+          excludedApps: ['com.android.chrome'],
+          templates: [
+            RoutingTemplate(
+              id: 'mixed',
+              name: 'Mixed',
+              rules: [
+                appRule,
+                VpnRoutingRule(type: RoutingTargetType.port, value: '443'),
+              ],
+            )
+          ],
+        ));
+    expect(request['processRules'], true);
+    expect(request['allowApps'], false);
+    expect(request['apps'], ['com.android.chrome']);
   });
 }

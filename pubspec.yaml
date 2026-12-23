@@ -21,5 +21,6 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - pubspec.yaml
     - assets/brand/oksana-logo.png
     - assets/brand/oksana-vpn-wordmark.png

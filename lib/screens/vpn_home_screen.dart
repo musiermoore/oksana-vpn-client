@@ -186,6 +186,13 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
       if (!mounted) return;
       setState(() {
         if (mode != null && _runtime.supports(mode)) _selectedMode = mode;
+        if (!_runtime.supports(_selectedMode) &&
+            _runtime.supports(VpnMode.tun)) {
+          _selectedMode = VpnMode.tun;
+        } else if (!_runtime.supports(_selectedMode) &&
+            _runtime.supports(VpnMode.proxy)) {
+          _selectedMode = VpnMode.proxy;
+        }
         if (themeMode != null) _selectedThemeMode = themeMode;
         if (profilePingMode != null) _profilePingMode = profilePingMode;
         _routingSettings = routingSettings;
@@ -921,6 +928,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
             ? [settings.activeTemplate]
             : settings.templates,
         activeTemplateId: settings.activeTemplate.id,
+        excludedApps: settings.excludedApps,
       ).encode();
 
   void _ensureSettingsCanChange() {
@@ -1016,6 +1024,10 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
           localSocksAuthSettings: _localSocksAuthSettings,
           currentLocalSocksAuthSettings: () => _localSocksAuthSettings,
           onLocalSocksAuthSettingsChanged: _changeLocalSocksAuthSettings,
+          onManageSubscriptions: () {
+            Navigator.of(context).pop();
+            setState(() => _selectedTab = 1);
+          },
         ),
       ),
     );
@@ -1337,6 +1349,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
   }
 
   Widget _desktopModeSelector() {
+    if (!_runtime.supports(VpnMode.proxy) || !_runtime.supports(VpnMode.tun)) {
+      return const SizedBox.shrink();
+    }
     final colors = Theme.of(context).colorScheme;
     final canChangeMode = _connectionSettingsLoaded &&
         !_switchingServer &&
@@ -1345,8 +1360,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
 
     Widget modeButton(VpnMode mode, String label) {
       final selected = _selectedMode == mode;
-      final enabled = canChangeMode &&
-          (mode == VpnMode.proxy || _runtime.supports(VpnMode.tun));
+      final enabled = canChangeMode && _runtime.supports(mode);
       return Expanded(
         child: Semantics(
           button: true,
@@ -2564,11 +2578,6 @@ class _VpnHomeScreenState extends State<VpnHomeScreen> {
                             Icons.account_balance_wallet_outlined,
                             'Баланс',
                             _formatRubles(account.balance),
-                          ),
-                          (
-                            Icons.warning_amber_rounded,
-                            'Долг',
-                            _formatRubles(account.debt),
                           ),
                           (
                             Icons.percent_rounded,

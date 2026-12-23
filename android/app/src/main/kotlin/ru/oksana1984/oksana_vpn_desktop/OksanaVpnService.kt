@@ -8,11 +8,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import io.flutter.plugin.common.MethodChannel
 import libXray.DialerController
 import libXray.LibXray
@@ -27,6 +29,7 @@ import java.util.concurrent.Executors
 
 internal data class VpnRequest(
     val config: String,
+    val profileName: String,
     val tun: Boolean,
     val ports: List<Int>,
     val apps: List<String>,
@@ -102,6 +105,29 @@ class OksanaVpnService : VpnService() {
     private val stopResults = mutableListOf<MethodChannel.Result>()
     private var stopping = false
     private var destroyed = false
+    private var notificationProfile: Pair<String, Boolean>? = null
+    private var lastRx = TrafficStats.UNSUPPORTED.toLong()
+    private var lastTx = TrafficStats.UNSUPPORTED.toLong()
+    private var lastTrafficTime = 0L
+    private val trafficUpdate = object : Runnable {
+        override fun run() {
+            val profile = notificationProfile ?: return
+            val now = SystemClock.elapsedRealtime()
+            val rx = TrafficStats.getUidRxBytes(android.os.Process.myUid())
+            val tx = TrafficStats.getUidTxBytes(android.os.Process.myUid())
+            val elapsed = now - lastTrafficTime
+            val speed = if (lastTrafficTime > 0 && elapsed > 0 &&
+                rx >= lastRx && tx >= lastTx && lastRx >= 0 && lastTx >= 0) {
+                "Трафик приложения: ↓ ${formatSpeed((rx - lastRx) * 1000 / elapsed)} · ↑ ${formatSpeed((tx - lastTx) * 1000 / elapsed)}"
+            } else null
+            lastRx = rx
+            lastTx = tx
+            lastTrafficTime = now
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification(profile.first, profile.second, speed))
+            main.postDelayed(this, 2000)
+        }
+    }
 
     // These are accessed only on the native worker.
     private var descriptor: ParcelFileDescriptor? = null
@@ -123,7 +149,7 @@ class OksanaVpnService : VpnService() {
                 active = this
                 startResult = waiting.second
                 try {
-                    enterForeground(waiting.first.tun)
+                    enterForeground(waiting.first)
                     worker.execute { startSession(waiting.first) }
                 } catch (_: RuntimeException) {
                     finish("xray")
@@ -181,6 +207,9 @@ class OksanaVpnService : VpnService() {
                 finish(error)
             } else {
                 publish("running", ports = request.ports)
+                notificationProfile = request.profileName to request.tun
+                lastTrafficTime = 0
+                trafficUpdate.run()
                 startResult?.success(snapshot)
                 startResult = null
             }
@@ -279,29 +308,39 @@ class OksanaVpnService : VpnService() {
         }
     }
 
-    private fun enterForeground(tun: Boolean) {
+    private fun enterForeground(request: VpnRequest) {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Подключение Oksana VPN", NotificationManager.IMPORTANCE_LOW),
         )
-        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
-        val stop = PendingIntent.getService(
-            this, 1, Intent(this, OksanaVpnService::class.java).setAction(STOP), flags,
-        )
-        val item = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Oksana VPN")
-            .setContentText(if (tun) "VPN-туннель" else "Локальный SOCKS/HTTP-прокси")
-            .setSmallIcon(R.drawable.ic_vpn_status)
-            .setOngoing(true)
-            .setContentIntent(open)
-            .addAction(Notification.Action.Builder(null, "Отключить", stop).build())
-            .build()
+        val item = buildNotification(request.profileName, request.tun, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, item, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIFICATION_ID, item)
         }
+    }
+
+    private fun buildNotification(profileName: String, tun: Boolean, speed: String?): Notification {
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, OksanaVpnService::class.java).setAction(STOP), flags,
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle(profileName.ifBlank { "Oksana VPN" })
+            .setContentText(speed ?: if (tun) "VPN-туннель" else "Локальный SOCKS/HTTP-прокси")
+            .setSmallIcon(R.drawable.ic_vpn_status)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, "Отключить", stop).build())
+            .build()
+    }
+
+    private fun formatSpeed(bytesPerSecond: Long): String = when {
+        bytesPerSecond >= 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f МБ/с", bytesPerSecond / 1048576.0)
+        bytesPerSecond >= 1024 -> String.format(java.util.Locale.US, "%.1f КБ/с", bytesPerSecond / 1024.0)
+        else -> "$bytesPerSecond Б/с"
     }
 
     private fun stopSession(error: String? = null, result: MethodChannel.Result? = null) {
@@ -313,6 +352,8 @@ class OksanaVpnService : VpnService() {
         result?.let(stopResults::add)
         if (stopping) return
         stopping = true
+        notificationProfile = null
+        main.removeCallbacks(trafficUpdate)
         publish("stopping")
         worker.execute {
             closeSession()
@@ -335,6 +376,8 @@ class OksanaVpnService : VpnService() {
     }
 
     private fun finish(error: String?) {
+        notificationProfile = null
+        main.removeCallbacks(trafficUpdate)
         val start = startResult
         startResult = null
         active = null
@@ -353,6 +396,8 @@ class OksanaVpnService : VpnService() {
 
     override fun onDestroy() {
         destroyed = true
+        notificationProfile = null
+        main.removeCallbacks(trafficUpdate)
         if (active === this) {
             stopping = true
             worker.execute {

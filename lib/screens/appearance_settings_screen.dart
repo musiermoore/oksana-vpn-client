@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../widgets/settings_action_card.dart';
+
 class AppearanceSettingsScreen extends StatelessWidget {
   const AppearanceSettingsScreen({
     super.key,
@@ -44,34 +46,34 @@ class AppearanceSettingsScreen extends StatelessWidget {
                     ?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 8),
-              Card(
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  children: [
-                    _AppearanceOption(
-                      mode: ThemeMode.system,
-                      selected: themeMode == ThemeMode.system,
-                      icon: Icons.brightness_auto_outlined,
-                      title: 'Система',
-                      subtitle: 'Как в настройках оформления устройства.',
-                    ),
-                    Divider(height: 1, color: theme.dividerColor),
-                    _AppearanceOption(
-                      mode: ThemeMode.light,
-                      selected: themeMode == ThemeMode.light,
-                      icon: Icons.light_mode_outlined,
-                      title: 'Светлая',
-                      subtitle: 'Всегда использовать светлую тему.',
-                    ),
-                    Divider(height: 1, color: theme.dividerColor),
-                    _AppearanceOption(
-                      mode: ThemeMode.dark,
-                      selected: themeMode == ThemeMode.dark,
-                      icon: Icons.dark_mode_outlined,
-                      title: 'Тёмная',
-                      subtitle: 'Всегда использовать тёмную тему.',
-                    ),
-                  ],
+              SettingsActionCard(
+                selected: themeMode == ThemeMode.system,
+                child: _AppearanceOption(
+                  mode: ThemeMode.system,
+                  selected: themeMode == ThemeMode.system,
+                  icon: Icons.brightness_auto_outlined,
+                  title: 'Система',
+                  subtitle: 'Как в настройках оформления устройства.',
+                ),
+              ),
+              SettingsActionCard(
+                selected: themeMode == ThemeMode.light,
+                child: _AppearanceOption(
+                  mode: ThemeMode.light,
+                  selected: themeMode == ThemeMode.light,
+                  icon: Icons.light_mode_outlined,
+                  title: 'Светлая',
+                  subtitle: 'Всегда использовать светлую тему.',
+                ),
+              ),
+              SettingsActionCard(
+                selected: themeMode == ThemeMode.dark,
+                child: _AppearanceOption(
+                  mode: ThemeMode.dark,
+                  selected: themeMode == ThemeMode.dark,
+                  icon: Icons.dark_mode_outlined,
+                  title: 'Тёмная',
+                  subtitle: 'Всегда использовать тёмную тему.',
                 ),
               ),
             ],

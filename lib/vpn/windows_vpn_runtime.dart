@@ -8,7 +8,8 @@ import 'vpn_runtime.dart';
 import 'windows_proxy_runtime.dart';
 import 'windows_tun_runtime.dart';
 
-class WindowsVpnRuntime implements VpnRuntime, VpnConnectivityProbe {
+class WindowsVpnRuntime
+    implements VpnRuntime, VpnConnectivityProbe, VpnPlatformFeatures {
   final WindowsProxyRuntime _proxy = WindowsProxyRuntime();
   final WindowsTunRuntime _tunnel = WindowsTunRuntime();
   final StreamController<VpnRuntimeSnapshot> _changes =
@@ -42,6 +43,12 @@ class WindowsVpnRuntime implements VpnRuntime, VpnConnectivityProbe {
   @override
   bool supports(VpnMode mode) =>
       Platform.isWindows && (_proxy.supports(mode) || _tunnel.supports(mode));
+
+  @override
+  bool get supportsAppRouting => supports(VpnMode.tun);
+
+  @override
+  bool get supportsAppExclusions => false;
 
   @override
   Future<int> probeConnectivity(SubscriptionProfile profile, Uri testUri) =>

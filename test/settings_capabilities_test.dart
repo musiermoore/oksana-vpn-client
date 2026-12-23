@@ -1,0 +1,120 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:oksana_vpn_desktop/models/local_socks_auth_settings.dart';
+import 'package:oksana_vpn_desktop/models/subscription_profile.dart';
+import 'package:oksana_vpn_desktop/models/vpn_routing_settings.dart';
+import 'package:oksana_vpn_desktop/screens/settings_screen.dart';
+import 'package:oksana_vpn_desktop/vpn/vpn_runtime.dart';
+
+void main() {
+  testWidgets('shows only supported routing and connection features',
+      (tester) async {
+    tester.view.physicalSize = const Size(450, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final runtime =
+        _FeatureRuntime(appRouting: true, exclusions: true, proxy: false);
+    await tester.pumpWidget(MaterialApp(
+      home: SettingsScreen(
+        vpnMode: VpnMode.tun,
+        currentVpnMode: () => VpnMode.tun,
+        onVpnModeChanged: (_) async {},
+        runtime: runtime,
+        themeMode: ThemeMode.system,
+        onThemeModeChanged: (_) {},
+        supportsTun: true,
+        routingSettings: const VpnRoutingSettings(),
+        currentRoutingSettings: () => const VpnRoutingSettings(),
+        onRoutingSettingsChanged: (_) async {},
+        globalDnsSettings: const GlobalDnsSettings(),
+        currentGlobalDnsSettings: () => const GlobalDnsSettings(),
+        onGlobalDnsSettingsChanged: (_) async {},
+        localSocksAuthSettings: const LocalSocksAuthSettings(),
+        currentLocalSocksAuthSettings: () => const LocalSocksAuthSettings(),
+        onLocalSocksAuthSettingsChanged: (_) async {},
+      ),
+    ));
+    expect(find.text('Proxy'), findsNothing);
+    expect(find.text('Локальный SOCKS5'), findsNothing);
+    final exclusions = find.text('Исключаем приложения');
+    final apps = find.text('Роутинг приложения');
+    final config = find.text('Роутинг конфига');
+    expect(exclusions, findsOneWidget);
+    expect(apps, findsOneWidget);
+    expect(config, findsOneWidget);
+    expect(
+        tester.getTopLeft(exclusions).dy, lessThan(tester.getTopLeft(apps).dy));
+    expect(tester.getTopLeft(apps).dy, lessThan(tester.getTopLeft(config).dy));
+
+    await tester.pumpWidget(MaterialApp(
+      home: SettingsScreen(
+        vpnMode: VpnMode.tun,
+        currentVpnMode: () => VpnMode.tun,
+        onVpnModeChanged: (_) async {},
+        runtime:
+            _FeatureRuntime(appRouting: false, exclusions: false, proxy: false),
+        themeMode: ThemeMode.system,
+        onThemeModeChanged: (_) {},
+        supportsTun: true,
+        routingSettings: const VpnRoutingSettings(),
+        currentRoutingSettings: () => const VpnRoutingSettings(),
+        onRoutingSettingsChanged: (_) async {},
+        globalDnsSettings: const GlobalDnsSettings(),
+        currentGlobalDnsSettings: () => const GlobalDnsSettings(),
+        onGlobalDnsSettingsChanged: (_) async {},
+        localSocksAuthSettings: const LocalSocksAuthSettings(),
+        currentLocalSocksAuthSettings: () => const LocalSocksAuthSettings(),
+        onLocalSocksAuthSettingsChanged: (_) async {},
+      ),
+    ));
+    expect(find.text('Исключаем приложения'), findsNothing);
+    expect(find.text('Роутинг приложения'), findsNothing);
+    expect(find.text('Роутинг конфига'), findsOneWidget);
+  });
+}
+
+class _FeatureRuntime extends _FakeRuntime implements VpnPlatformFeatures {
+  _FeatureRuntime(
+      {required this.appRouting,
+      required this.exclusions,
+      required this.proxy});
+  final bool appRouting;
+  final bool exclusions;
+  final bool proxy;
+
+  @override
+  bool get supportsAppRouting => appRouting;
+  @override
+  bool get supportsAppExclusions => exclusions;
+  @override
+  bool supports(VpnMode mode) => mode == VpnMode.tun || proxy;
+}
+
+class _FakeRuntime implements VpnRuntime {
+  @override
+  VpnRuntimeSnapshot get snapshot =>
+      const VpnRuntimeSnapshot(phase: VpnRuntimePhase.disconnected);
+
+  @override
+  Stream<VpnRuntimeSnapshot> get changes => const Stream.empty();
+
+  @override
+  bool supports(VpnMode mode) => true;
+
+  @override
+  Future<void> connect(
+    SubscriptionProfile profile,
+    VpnMode mode, {
+    VpnRoutingSettings routingSettings = const VpnRoutingSettings(),
+    GlobalDnsSettings globalDnsSettings = const GlobalDnsSettings(),
+    LocalSocksAuthSettings localSocksAuthSettings =
+        const LocalSocksAuthSettings(),
+  }) async {}
+
+  @override
+  Future<void> disconnect() async {}
+
+  @override
+  void dispose() {}
+}

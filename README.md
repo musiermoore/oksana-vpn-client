@@ -61,7 +61,11 @@ The Android build downloads the pinned XTLS libXray archive and the GeoIP/GeoSit
 
 Android prompts for VPN permission on the first TUN connection. The foreground notification offers a disconnect action. Proxy mode exposes the profile's SOCKS/HTTP ports on device loopback and leaves system routing alone. In TUN mode, the active routing template or global DNS setting configures Xray's DNS resolver. Without either, the app uses the profile's DNS or an encrypted fallback.
 
+The notification also shows the selected profile and Android's per-app network speed counters when available. These counters include other network activity by the app and are not exact tunnel-only measurements. Always-on VPN and a kill switch are not supported by this application.
+
 Use installed Android package names such as `com.android.chrome` in application-routing rules. Android handles allow-only and exclude lists directly. Templates that combine app rules with other conditions or actions use UID matching on Android 11 and newer. Bundled Xray has a known limitation with FakeDNS in those mixed templates. See [Xray's Android process matching issue](https://github.com/XTLS/Xray-core/issues/7617).
+
+In TUN mode, Android's excluded-app list bypasses the VPN independently of the active routing template. Application rules take precedence over other template rules, which are followed by the profile's routing rules. Xray's DNS interception and resolver rules are applied before these traffic rules. The application picker shows launchable apps; package names can also be entered manually. Windows supports application rules but not Android-style VPN exclusions, and macOS does not support process-based rules in this client.
 
 ## Build a Windows release bundle
 

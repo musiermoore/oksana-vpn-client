@@ -10,7 +10,12 @@ import '../services/routing_geo_data_loader.dart';
 import 'android_xray_configuration.dart';
 import 'vpn_runtime.dart';
 
-class AndroidVpnRuntime implements VpnRuntime, VpnConnectivityProbe {
+class AndroidVpnRuntime
+    implements
+        VpnRuntime,
+        VpnConnectivityProbe,
+        VpnPlatformFeatures,
+        VpnApplicationCatalog {
   AndroidVpnRuntime() {
     _subscription = _events.listen(_acceptState, onError: (Object _) {
       _update(const VpnRuntimeSnapshot(
@@ -42,6 +47,23 @@ class AndroidVpnRuntime implements VpnRuntime, VpnConnectivityProbe {
   bool supports(VpnMode mode) => true;
 
   @override
+  bool get supportsAppRouting => true;
+
+  @override
+  bool get supportsAppExclusions => true;
+
+  @override
+  Future<List<VpnApplication>> installedApplications() async {
+    final result = await _channel.invokeListMethod<Object?>('installedApps');
+    return (result ?? const [])
+        .whereType<Map>()
+        .where((entry) => entry['id'] is String && entry['name'] is String)
+        .map((entry) => VpnApplication(
+            id: entry['id'] as String, name: entry['name'] as String))
+        .toList(growable: false);
+  }
+
+  @override
   Future<void> connect(
     SubscriptionProfile profile,
     VpnMode mode, {
@@ -67,6 +89,7 @@ class AndroidVpnRuntime implements VpnRuntime, VpnConnectivityProbe {
         globalDnsSettings,
         localSocksAuthSettings,
       );
+      request['profileName'] = profile.name;
       if (routingSettings.enabled) {
         final data =
             await RoutingGeoDataLoader.download(routingSettings.activeTemplate);

@@ -25,6 +25,7 @@ void main() {
   );
   const settings = VpnRoutingSettings(
     enabled: true,
+    excludedApps: ['com.example.excluded'],
     activeTemplateId: 'one',
     templates: [
       RoutingTemplate(
@@ -113,11 +114,23 @@ void main() {
     await tester.tap(find.text('Сохранить изменения'));
     await tester.pumpAndSettle();
     expect(saved, isNotNull);
+    expect(saved!.excludedApps, ['com.example.excluded']);
     final proxyRules = saved!.activeTemplate.rules
         .where((rule) => rule.action == RoutingAction.proxy)
         .toList();
     expect(proxyRules[0].label, 'Импортированное правило');
     expect(proxyRules[1].value, 'changed.example');
+  });
+
+  testWidgets('a rule opens on a page without unavailable app controls',
+      (tester) async {
+    await openEditor(tester, (_) {});
+    await openTemplateDetail(tester);
+    await tester.tap(find.text('two.example'));
+    await tester.pumpAndSettle();
+    expect(find.text('Изменить правило'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('Приложение'), findsNothing);
   });
 
   testWidgets('editing imported conditions preserves other fields',
@@ -130,6 +143,7 @@ void main() {
     await tester.pumpAndSettle();
     final fields = find.byType(TextField);
     await tester.enterText(fields.at(0), 'domain:changed.example');
+    await tester.ensureVisible(find.text('Применить'));
     await tester.tap(find.text('Применить'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('К шаблонам'));
@@ -145,10 +159,12 @@ void main() {
 
   testWidgets('shows DNS provider choices for both traffic paths',
       (tester) async {
-    await openEditor(tester, (_) {});
+    VpnRoutingSettings? saved;
+    await openEditor(tester, (value) => saved = value);
     await openTemplateDetail(tester);
     await tester.tap(find.text('DNS и FakeDNS'));
     await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
 
     expect(find.text('DNS через VPN'), findsOneWidget);
     expect(find.text('DNS для прямого подключения'), findsOneWidget);
@@ -176,7 +192,15 @@ void main() {
       find.textContaining('https://dns.adguard-dns.com/dns-query'),
       findsOneWidget,
     );
-    await tester.tap(find.text('Отмена'));
+    await tester.tap(find.text('Сохранить'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('К шаблонам'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сохранить изменения'));
+    await tester.pumpAndSettle();
+    expect(saved!.activeTemplate.dnsSettings?.remoteProvider,
+        RoutingDnsProvider.google);
+    expect(saved!.activeTemplate.dnsSettings?.domesticProvider,
+        RoutingDnsProvider.adguard);
   });
 }
