@@ -27,9 +27,6 @@ jobs:
           set -euo pipefail
           [[ "$EXPECTED_SIGNER" =~ ^[a-fA-F0-9]{64}$ ]] || { echo 'Configure OKSANA_ANDROID_SIGNER_SHA256 (trusted SHA-256 certificate fingerprint).'; exit 1; }
           test -n "$KEYSTORE_BASE64" && test -n "$OKSANA_ANDROID_KEYSTORE_PASSWORD" && test -n "$OKSANA_ANDROID_KEY_ALIAS" && test -n "$OKSANA_ANDROID_KEY_PASSWORD" || { echo 'Android distribution signing secrets are incomplete.'; exit 1; }
-          umask 077
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/oksana-distribution.jks"
-          echo "OKSANA_ANDROID_KEYSTORE=$RUNNER_TEMP/oksana-distribution.jks" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -46,6 +43,14 @@ jobs:
           set -euo pipefail
           flutter pub get
           flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart test/android_xray_configuration_test.dart
+      - name: Prepare distribution key immediately before build
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OKSANA_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/oksana-distribution.jks"
+          echo "OKSANA_ANDROID_KEYSTORE=$RUNNER_TEMP/oksana-distribution.jks" >> "$GITHUB_ENV"
       - name: Build and verify signed universal APK
         env:
           OKSANA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.OKSANA_ANDROID_KEYSTORE_PASSWORD }}
