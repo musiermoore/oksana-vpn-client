@@ -1,0 +1,71 @@
+name: macOS ARM64 preview build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos-arm64:
+    if: github.ref == 'refs/heads/main' && github.repository == 'musiermoore/oksana-vpn-client'
+    runs-on: macos-15
+    env:
+      OKSANA_UPDATE_MANIFEST_URL: ''
+      OKSANA_BUILD_UPDATE_DMG: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - name: Prepare ARM64 runtime and run targeted tests
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]]
+          brew install xray
+          flutter pub get
+          flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart
+      - name: Build and verify ad-hoc signed preview DMG
+        run: |
+          set -euo pipefail
+          ./scripts/build-macos.sh
+          expected_version="$(python3 scripts/release_version.py name)"
+          expected_build="$(python3 scripts/release_version.py build)"
+          dmg=build/release/oksana-vpn-macos-arm64.dmg
+          hdiutil verify "$dmg"
+          mount="$(mktemp -d)"
+          trap 'hdiutil detach "$mount" || true; rmdir "$mount" || true' EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+          app="$mount/Oksana VPN.app"
+          res="$app/Contents/Resources"
+          [[ "$(lipo -archs "$app/Contents/MacOS/oksana_vpn_desktop")" == arm64 ]]
+          [[ "$(lipo -archs "$res/vpn-helper")" == arm64 ]]
+          [[ "$(lipo -archs "$res/xray")" == arm64 ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" == "$expected_version" ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" == "$expected_build" ]]
+          codesign --verify --deep --strict "$app"
+          codesign --verify --strict "$res/vpn-helper"
+          codesign --verify --strict "$res/xray"
+          test -f "$res/vpn-helper-manifest.json"
+          assets="$app/Contents/Frameworks/App.framework/Resources/flutter_assets"
+          for notice in LICENSE THIRD_PARTY_NOTICES.md NOTICES.Z licenses/Xray-core-MPL-2.0.txt licenses/Xray-rules-dat-GPL-3.0.txt; do
+            test -f "$assets/$notice"
+          done
+          mkdir -p build/preview
+          {
+            printf 'Source commit: %s\nVersion: %s+%s\nNot notarized, ad-hoc code signature; preview only.\n' "$GITHUB_SHA" "$expected_version" "$expected_build"
+            brew list --versions xray xray-rules-dat || true
+            cat "$res/vpn-helper-manifest.json"
+            shasum -a 256 "$res/xray" "$res/geoip.dat" "$res/geosite.dat" "$dmg"
+          } | tee build/preview/provenance.txt
+          cp "$dmg" build/preview/oksana-vpn-macos-arm64-ADHOC-preview.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oksana-macos-arm64-adhoc-preview
+          path: build/preview/*
+          if-no-files-found: error
+          retention-days: 30
