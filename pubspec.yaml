@@ -25,5 +25,8 @@ flutter:
   uses-material-design: true
   assets:
     - pubspec.yaml
+    - LICENSE
+    - THIRD_PARTY_NOTICES.md
+    - licenses/
     - assets/brand/oksana-logo.png
     - assets/brand/oksana-vpn-wordmark.png

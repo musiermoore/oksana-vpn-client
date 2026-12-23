@@ -48,4 +48,11 @@ foreach ($fileName in @('xray.exe', 'wintun.dll', 'geoip.dat', 'geosite.dat')) {
     Copy-Item -LiteralPath $source.FullName -Destination (Join-Path $runtimeDirectory $fileName) -Force
 }
 
+# Retain the exact upstream terms for the native binaries being distributed.
+foreach ($notice in @(@('LICENSE', 'LICENSE-Xray-core.txt'), @('LICENSE-Wintun', 'LICENSE-Wintun.txt'))) {
+    $source = Get-ChildItem -LiteralPath $extractDirectory -Filter $notice[0] -File -Recurse | Select-Object -First 1
+    if (-not $source) { throw "Official Xray package is missing required license: $($notice[0])" }
+    Copy-Item -LiteralPath $source.FullName -Destination (Join-Path $runtimeDirectory $notice[1]) -Force
+}
+
 Write-Host "Verified Xray $version Windows x64 runtime prepared in $runtimeDirectory"
