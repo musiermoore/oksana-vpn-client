@@ -47,7 +47,12 @@ if ($UpdateManifestUrl) {
     $buildDefines += "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UpdateManifestUrl"
     $buildDefines += "--dart-define=OKSANA_UPDATE_WINDOWS_SIGNER_SHA256=$UpdateSignerSha256"
 }
-flutter build windows --release @buildDefines
+$versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:[ \t]*(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})[ \t]*$' } | Select-Object -First 1
+if ($versionLine -notmatch '^version:[ \t]*(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})[ \t]*$') { throw 'Invalid plain pubspec semantic version.' }
+$appVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+$buildNumber = [int]$Matches[1] * 1000000 + [int]$Matches[2] * 1000 + [int]$Matches[3] + 1
+$fullVersion = "$appVersion+$buildNumber"
+flutter build windows --release "--build-name=$appVersion" "--build-number=$buildNumber" @buildDefines
 if ($LASTEXITCODE -ne 0) {
     throw 'Flutter Windows release build failed.'
 }
@@ -72,12 +77,6 @@ if ($Installer) {
     if (-not (Test-Path $iscc)) {
         throw 'Inno Setup 6 (ISCC.exe) is required to build the installer. Install it from the official publisher.'
     }
-    $versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+\s*$' } | Select-Object -First 1
-    if ($versionLine -notmatch '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)\s*$') {
-        throw 'pubspec.yaml requires a stable version with a numeric build number.'
-    }
-    $appVersion = $Matches[1]
-    $fullVersion = "$($Matches[1])+$($Matches[2])"
     & $iscc "/DBundleDir=$bundleDirectory" "/DOutputDir=$releaseDirectory" "/DAppVersion=$appVersion" "/DFullVersion=$fullVersion" (Join-Path $PSScriptRoot 'windows-installer.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup build failed.' }
     $installerPath = Join-Path $releaseDirectory 'oksana-vpn-windows-x64-setup.exe'

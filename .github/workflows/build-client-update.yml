@@ -45,13 +45,11 @@ jobs:
             echo 'Run release builds from main.' >&2; exit 1
           fi
           python3 - <<'PYCODE'
-          import os, pathlib, re
-          text = pathlib.Path('pubspec.yaml').read_text()
-          match = re.search(r'^version:\s*((?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8}))\+([1-9][0-9]*)\s*$', text, re.M)
-          if not match or int(match[2]) > 2_100_000_000:
-              raise SystemExit('Invalid stable pubspec version/build')
-          name, build = match.groups()
-          tag = f'v{name}+{build}'
+          import os, sys
+          sys.path.insert(0, 'scripts')
+          from release_version import release_version
+          name, build = release_version()
+          tag = f'v{name}'
           if os.environ['GITHUB_REF_TYPE'] == 'tag' and os.environ['GITHUB_REF_NAME'] != tag:
               raise SystemExit(f'Tag must exactly match pubspec: {tag}')
           base = 'https://github.com/musiermoore/oksana-vpn-client/releases'
@@ -113,7 +111,7 @@ jobs:
           OKSANA_ANDROID_KEY_PASSWORD: ${{ secrets.OKSANA_ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          flutter build apk --release --no-pub --target-platform android-arm,android-arm64,android-x64 "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL"
+          flutter build apk --release --no-pub --build-name="$EXPECTED_VERSION" --build-number="$EXPECTED_BUILD" --target-platform android-arm,android-arm64,android-x64 "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL"
           apk=build/app/outputs/flutter-apk/app-release.apk
           signer_info="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk")"
           if [[ -n "$EXPECTED_SIGNER" ]]; then
@@ -145,6 +143,8 @@ jobs:
     env:
       OKSANA_UPDATE_MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
       OKSANA_UPDATE_WINDOWS_SIGNER_SHA256: ${{ vars.OKSANA_UPDATE_WINDOWS_SIGNER_SHA256 }}
+      EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
+      EXPECTED_BUILD: ${{ needs.prepare.outputs.build }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -189,9 +189,7 @@ jobs:
             if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { throw 'Authenticode signature failed verification.' }
             $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($sig.SignerCertificate.RawData)).Replace('-', '')
             if ($hash -ine $env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256) { throw 'Installer signer does not match the client pin.' }
-            $versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+\s*$' } | Select-Object -First 1
-            if ($versionLine -notmatch '^version:\s*([0-9]+\.[0-9]+\.[0-9]+\+[0-9]+)\s*$') { throw 'Invalid installer version.' }
-            $expectedVersion = $Matches[1]
+            $expectedVersion = "$env:EXPECTED_VERSION+$env:EXPECTED_BUILD"
             $info = (Get-Item -LiteralPath $installer).VersionInfo
             if ($info.ProductName -cne 'Oksana VPN Client Setup' -or $info.FileDescription -cne 'Oksana VPN Client x64 Installer' -or $info.OriginalFilename -cne 'oksana-vpn-windows-x64-setup.exe' -or $info.ProductVersion -cne $expectedVersion) { throw 'Installer product/version metadata failed verification.' }
             New-Item -ItemType Directory -Force build/update-distribution | Out-Null

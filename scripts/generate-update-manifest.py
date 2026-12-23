@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 from urllib.parse import unquote, urljoin, urlsplit
+from release_version import release_version
 
 
 FORMATS = {"android": ("apk", {"universal", "arm64-v8a", "armeabi-v7a", "x86_64"}),
@@ -50,10 +51,7 @@ def main():
     args = parser.parse_args()
     manifest_origin = origin(args.manifest_url)
     github_manifest = github_asset(args.manifest_url)
-    match = re.search(r"^version:\s*((?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8}))\+([1-9][0-9]*)\s*$",
-                      args.pubspec.read_text(), re.MULTILINE)
-    if not match or int(match[2]) > 2_100_000_000:
-        raise ValueError("pubspec.yaml requires a stable version and numeric build in Android's supported range")
+    name, build = release_version(args.pubspec)
     if len(args.notes) > 2000:
         raise ValueError("Release notes must be at most 2000 characters")
     releases, seen = [], set()
@@ -67,7 +65,7 @@ def main():
         asset_url = urljoin(args.manifest_url, url)
         if origin(asset_url) != manifest_origin:
             raise ValueError("Artifact URL must be on the exact manifest HTTPS origin")
-        if github_manifest is not None and github_asset(asset_url) != (github_manifest[0], f'v{match[1]}+{match[2]}'):
+        if github_manifest is not None and github_asset(asset_url) != (github_manifest[0], f'v{name}'):
             raise ValueError("GitHub release asset must target the same repo and full version tag")
         path = Path(filename)
         if path.suffix.lower() != SUFFIXES[kind] or not path.is_file():
@@ -79,8 +77,8 @@ def main():
         with path.open("rb") as source:
             for block in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(block)
-        releases.append({"platform": platform, "arch": arch, "version": match[1],
-                         "build": int(match[2]), "format": kind, "url": url,
+        releases.append({"platform": platform, "arch": arch, "version": name,
+                         "build": build, "format": kind, "url": url,
                          "size": size, "sha256": digest.hexdigest(), "notes": args.notes})
     payload = json.dumps({"schema": 1, "releases": releases}, ensure_ascii=False, indent=2) + "\n"
     if len(payload.encode("utf-8")) > 65536:

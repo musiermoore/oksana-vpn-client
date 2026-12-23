@@ -12,17 +12,17 @@ Example manifest (placeholders, not a live feed):
 {
   "schema": 1,
   "releases": [
-    {"platform": "android", "arch": "universal", "version": "0.2.0", "build": 2,
+    {"platform": "android", "arch": "universal", "version": "0.2.0", "build": 2001,
      "format": "apk", "url": "oksana-vpn-android.apk", "size": 123,
      "sha256": "<64 hex digits of the FINAL signed APK>", "notes": "Обновление клиента"},
-    {"platform": "windows", "arch": "x64", "version": "0.2.0", "build": 2,
+    {"platform": "windows", "arch": "x64", "version": "0.2.0", "build": 2001,
      "format": "installer-exe", "url": "oksana-vpn-windows-x64-setup.exe", "size": 123,
      "sha256": "<64 hex digits of the FINAL signed installer>"}
   ]
 }
 ```
 
-Android supports `universal` or matching `arm64-v8a`, `armeabi-v7a`, `x86_64`; Windows `x64`; macOS `arm64` with `format: dmg`. A version must strictly increase; Android's version code must increase independently. Increment `version: x.y.z+build` in `pubspec.yaml` for every distribution and do not override Flutter's build name/number flags (desktop version is read from the bundled pubspec). For each platform generate metadata **after** signing. `scripts/generate-update-manifest.py` computes exact size and SHA-256 and can accept multiple repeated `--asset PLATFORM ARCH FORMAT FILE URL` arguments (relative URLs resolve against ordinary manifests; GitHub releases require version-pinned URLs). Never hand-write hashes or sign/change an artifact after generating metadata.
+Android supports `universal` or matching `arm64-v8a`, `armeabi-v7a`, `x86_64`; Windows `x64`; macOS `arm64` with `format: dmg`. A version must strictly increase; Android's version code must increase independently. Increment `version: x.y.z` in `pubspec.yaml` for every distribution; the CI and packaging scripts derive `build = major*1,000,000 + minor*1,000 + patch + 1` from components 0–999 (1–1,000,000,000, below Android’s versionCode limit). `0.2.0` maps to build 2001, above the old build 1. Windows fixed binary PE version stores semantic components and 0 as the fourth field, with exact full derived version in signed installer textual metadata. Flutter build flags and macOS plist use the derived number; do not override it manually. For each platform generate metadata **after** signing. `scripts/generate-update-manifest.py` computes exact size and SHA-256 and can accept multiple repeated `--asset PLATFORM ARCH FORMAT FILE URL` arguments (relative URLs resolve against ordinary manifests; GitHub releases require version-pinned URLs). Never hand-write hashes or sign/change an artifact after generating metadata.
 
 ## Android (priority)
 
@@ -31,7 +31,7 @@ Current debug APKs use a local/debug signer and cannot be upgraded in place by a
 Set `OKSANA_ANDROID_KEYSTORE` (absolute file path), `OKSANA_ANDROID_KEYSTORE_PASSWORD`, `OKSANA_ANDROID_KEY_ALIAS`, `OKSANA_ANDROID_KEY_PASSWORD` outside Git. Build:
 
 ```sh
-flutter build apk --release --dart-define="OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL"
+flutter build apk --release --build-name="$(python3 scripts/release_version.py name)" --build-number="$(python3 scripts/release_version.py build)" --dart-define="OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL"
 ```
 
 Run `apksigner verify` on the generated APK, check the installed signing identity matches, then generate metadata. Android prompts for trusted-source permission if disabled and subsequently uses the OS package installation screen. No silent install. Verify on a device with an earlier release-signed installation; signature mismatch is rejected and leaves the existing app intact.
@@ -52,7 +52,7 @@ The runtime gate blocks installation while VPN is active or transitioning and re
 | Windows | `oksana-vpn-windows-x64-setup.exe` | x64 |
 | macOS | `oksana-vpn-macos-arm64.dmg` | ARM64 only |
 
-A final job verifies all three artifacts exist and creates one `manifest.json` from their final bytes. It records versioned GitHub download URLs (`.../releases/download/v0.2.0+2/...`) and uploads a consolidated CI artifact. Manual workflow dispatch defaults to **build-only**; no release or tag is created unless `publish=true` is explicitly selected. A pushed matching tag also requests publication. Both paths are restricted to the official repository and the `main` history. Releases are assembled as drafts and made latest only after upload completion; existing releases are never replaced. The old debug/portable build workflows remain manual developer tools, not tag-triggered release pipelines.
+A final job verifies all three artifacts exist and creates one `manifest.json` from their final bytes. It records versioned GitHub download URLs (`.../releases/download/v0.2.0/...`) and uploads a consolidated CI artifact. Manual workflow dispatch defaults to **build-only**; no release or tag is created unless `publish=true` is explicitly selected. A pushed matching tag also requests publication. Both paths are restricted to the official repository and the `main` history. Releases are assembled as drafts and made latest only after upload completion; existing releases are never replaced. The old debug/portable build workflows remain manual developer tools, not tag-triggered release pipelines.
 
 Set GitHub repository **secrets** (never commit these):
 
@@ -60,17 +60,17 @@ Set GitHub repository **secrets** (never commit these):
 - Windows: `OKSANA_WINDOWS_SIGNER_PFX_BASE64`, `OKSANA_WINDOWS_SIGNER_PFX_PASSWORD`; variables `OKSANA_UPDATE_WINDOWS_SIGNER_SHA256` (publisher DER SHA-256) and `OKSANA_WINDOWS_TIMESTAMP_URL` (trusted timestamp endpoint). The installer itself is signed and verified before manifest generation.
 - macOS: current pipeline builds and verifies the **ad-hoc signed/not notarized** private-distribution DMG. An Apple Developer ID certificate and notarization are public-release recommendations, not automatically created or purchased. See below.
 
-Build-only smoke test from the GitHub Actions UI: select the workflow; branch `main`; leave publish unchecked. Download CI artifact `oksana-client-release`. After prerequisites are configured and the three native packages have been checked, increment `version: x.y.z+build` in pubspec, commit, and choose **one** publication route. Example commands (for the release owner to run deliberately):
+Build-only smoke test from the GitHub Actions UI: select the workflow; branch `main`; leave publish unchecked. Download CI artifact `oksana-client-release`. After prerequisites are configured and the three native packages have been checked, increment `version: x.y.z` in pubspec, commit, and choose **one** publication route. Example commands (for the release owner to run deliberately):
 
 ```sh
 # Option A: run workflow from main and approve publication
 # gh workflow run build-client-update.yml --ref main -f publish=true
 # Option B: after pushing the release commit to main, push its exact version tag
-# git tag 'v0.2.0+2'
-# git push origin 'v0.2.0+2'
+# git tag 'v0.2.0'
+# git push origin 'v0.2.0'
 ```
 
-A manual publish can create that exact tag at the source commit. A tag must match the complete pubspec version including build; no `v0.2.0` without `+2`. If a draft release is left after an interrupted upload, inspect it manually before retrying; the pipeline will refuse to overwrite a release. The repo must eventually be public for anonymous client updates to work. This workflow does not change repository visibility, expose keys, or automatically publish merely on a branch commit.
+A manual publish can create that exact tag at the source commit. A tag must match the plain pubspec semantic version, without a build suffix. If a draft release is left after an interrupted upload, inspect it manually before retrying; the pipeline will refuse to overwrite a release. The repo must eventually be public for anonymous client updates to work. This workflow does not change repository visibility, expose keys, or automatically publish merely on a branch commit.
 
 ## macOS (optional)
 

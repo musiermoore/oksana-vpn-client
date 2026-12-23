@@ -31,6 +31,15 @@ class AppReleaseVersion implements Comparable<AppReleaseVersion> {
         int.parse(match[3]!), build);
   }
 
+  factory AppReleaseVersion.fromSemanticVersion(String version) {
+    final parsed = AppReleaseVersion.parse(version, 1);
+    if ([parsed.major, parsed.minor, parsed.patch].any((n) => n > 999)) {
+      throw const FormatException('Semantic version component exceeds 999');
+    }
+    return AppReleaseVersion(parsed.major, parsed.minor, parsed.patch,
+        parsed.major * 1000000 + parsed.minor * 1000 + parsed.patch + 1);
+  }
+
   final int major, minor, patch, build;
 
   @override
@@ -192,7 +201,9 @@ AppUpdateRelease? selectAppUpdateRelease(
     final version = AppReleaseVersion.parse(row['version'], row['build']);
     final url = manifest.resolve(row['url']);
     if (_githubReleaseAsset(manifest) != null &&
-        _githubReleaseAsset(url)?.tag != 'v$version') {
+        (_githubReleaseAsset(url)?.tag != 'v${version.name}' ||
+            AppReleaseVersion.fromSemanticVersion(version.name).build !=
+                version.build)) {
       throw const FormatException(
           'GitHub release asset must be pinned to the full version tag');
     }
@@ -339,11 +350,11 @@ class AppUpdateService {
     if (platform == null) return null;
     final asset = await rootBundle.loadString('pubspec.yaml');
     final version =
-        RegExp(r'^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$', multiLine: true)
+        RegExp(r'^version:[ \t]*(\d+\.\d+\.\d+)[ \t]*$', multiLine: true)
             .firstMatch(asset);
     if (version == null) return null;
     return AppUpdateTarget(platform.$1, platform.$2,
-        AppReleaseVersion.parse(version[1]!, int.parse(version[2]!)));
+        AppReleaseVersion.fromSemanticVersion(version[1]!));
   }
 
   Future<AppUpdateRelease?> check({AppUpdateTarget? target}) async {

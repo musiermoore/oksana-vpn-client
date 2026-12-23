@@ -36,6 +36,22 @@ String _manifest(List<Map<String, Object>> assets) =>
 
 void main() {
   test(
+      'semantic build mapping is monotonic, bounded, and legacy upgrade increases',
+      () {
+    expect(AppReleaseVersion.fromSemanticVersion('0.2.0').build, 2001);
+    expect(
+        AppReleaseVersion.fromSemanticVersion('0.2.0').build, greaterThan(1));
+    expect(AppReleaseVersion.fromSemanticVersion('1.0.0').build,
+        greaterThan(AppReleaseVersion.fromSemanticVersion('0.999.999').build));
+    expect(
+        AppReleaseVersion.fromSemanticVersion('999.999.999').build, 1000000000);
+    expect(() => AppReleaseVersion.fromSemanticVersion('0.1000.0'),
+        throwsFormatException);
+    expect(() => AppReleaseVersion.fromSemanticVersion('0.02.0'),
+        throwsFormatException);
+  });
+
+  test(
       'selects latest supported platform and ABI, exact ABI outranks universal',
       () {
     final release = selectAppUpdateRelease(
@@ -102,23 +118,23 @@ void main() {
     final github = Uri.parse(
         'https://github.com/musiermoore/oksana-vpn-client/releases/latest/download/manifest.json');
     const base = 'https://github.com/musiermoore/oksana-vpn-client/releases';
-    final good = _asset(url: '$base/download/v0.2.0+8/app.apk');
+    final good = _asset(url: '$base/download/v0.2.0/app.apk', build: 2001);
     expect(
         selectAppUpdateRelease(_manifest([good]), github, _target)
             ?.version
             .build,
-        8);
+        2001);
     for (final url in [
       '$base/latest/download/app.apk',
-      '$base/download/v0.2.0+7/app.apk',
-      'https://github.com/other/oksana-vpn-client/releases/download/v0.2.0+8/app.apk',
-      'https://github.com/musiermoore/other/releases/download/v0.2.0+8/app.apk',
-      '$base/download/v0.2.0+8/app.apk?foo=bar',
+      '$base/download/v0.2.1/app.apk',
+      'https://github.com/other/oksana-vpn-client/releases/download/v0.2.0/app.apk',
+      'https://github.com/musiermoore/other/releases/download/v0.2.0/app.apk',
+      '$base/download/v0.2.0/app.apk?foo=bar',
       'https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/blob?sig=x',
     ]) {
       expect(
           () => selectAppUpdateRelease(
-              _manifest([_asset(url: url)]), github, _target),
+              _manifest([_asset(url: url, build: 2001)]), github, _target),
           throwsFormatException);
     }
   });
@@ -128,7 +144,7 @@ void main() {
       () {
     const base = 'https://github.com/musiermoore/oksana-vpn-client/releases';
     final latest = Uri.parse('$base/latest/download/manifest.json');
-    final tag = Uri.parse('$base/download/v0.2.0+8/manifest.json');
+    final tag = Uri.parse('$base/download/v0.2.0/manifest.json');
     final cdn = Uri.parse(
         'https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/blob?sig=example');
     expect(canFollowAppUpdateRedirect(latest, latest, tag), isTrue);
@@ -137,8 +153,8 @@ void main() {
     expect(canFollowAppUpdateRedirect(latest, cdn, cdn), isFalse);
     expect(canFollowAppUpdateRedirect(_origin, _origin, cdn), isFalse);
     for (final invalid in [
-      '$base/download/v0.2.0+8/app.apk',
-      'https://github.com/other/repo/releases/download/v0.2.0+8/manifest.json',
+      '$base/download/v0.2.0/app.apk',
+      'https://github.com/other/repo/releases/download/v0.2.0/manifest.json',
       'https://github.com/musiermoore/oksana-vpn-client/issues',
       'https://release-assets.githubusercontent.com.attacker.test/github-production-release-asset-2e65be/blob?sig=example',
       'https://raw.githubusercontent.com/github-production-release-asset-2e65be/blob?sig=example',
@@ -157,18 +173,18 @@ void main() {
       () async {
     const base = 'https://github.com/musiermoore/oksana-vpn-client/releases';
     final latest = Uri.parse('$base/latest/download/manifest.json');
-    final tag = Uri.parse('$base/download/v0.2.0+8/manifest.json');
+    final tag = Uri.parse('$base/download/v0.2.0/manifest.json');
     final cdn = Uri.parse(
         'https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/blob?sig=example');
     final client = _Client.chain([
       _Response([], statusCode: HttpStatus.found, redirect: tag.toString()),
       _Response([], statusCode: HttpStatus.found, redirect: cdn.toString()),
-      _Response(utf8
-          .encode(_manifest([_asset(url: '$base/download/v0.2.0+8/app.apk')]))),
+      _Response(utf8.encode(_manifest(
+          [_asset(url: '$base/download/v0.2.0/app.apk', build: 2001)]))),
     ]);
     final service = AppUpdateService(
         manifestUrl: latest.toString(), clientFactory: () => client);
-    expect((await service.check(target: _target))?.version.build, 8);
+    expect((await service.check(target: _target))?.version.build, 2001);
     expect(client.urls, [latest, tag, cdn]);
     expect(
         client.requests.every((request) => !request.followRedirects), isTrue);

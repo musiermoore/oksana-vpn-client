@@ -106,7 +106,7 @@ GitHub Actions в `musiermoore/oksana-vpn-client`: **Build and release Oksana VP
 | Windows x64 | `oksana-vpn-windows-x64-setup.exe` |
 | macOS ARM64 | `oksana-vpn-macos-arm64.dmg` |
 
-Общий artifact `oksana-client-release` содержит все три файла и `manifest.json` с хэшами финальных файлов. Ручной запуск без `publish` только собирает; для публикации необходимо отдельно отметить `publish=true` либо отправить точный version tag `vX.Y.Z+build` из истории `main`. Версия берётся из `pubspec.yaml`; готовый релиз не перезаписывается, draft становится latest только после загрузки всех артефактов. Старые debug Android / portable Windows workflows остаются ручными. Пока GitHub-репозиторий/релизы приватные, клиент не может получить их анонимно; токены GitHub в сборку не добавляются. Требования к ключам, переменным, хосту и выпуску: [инструкция обновлений](docs/app-updates.md).
+Общий artifact `oksana-client-release` содержит все три файла и `manifest.json` с хэшами финальных файлов. Ручной запуск без `publish` только собирает; для публикации необходимо отдельно отметить `publish=true` либо отправить точный version tag `vX.Y.Z` из истории `main`. Версия берётся из `pubspec.yaml` без суффикса; внутренний номер сборки вычисляется автоматически; готовый релиз не перезаписывается, draft становится latest только после загрузки всех артефактов. Старые debug Android / portable Windows workflows остаются ручными. Пока GitHub-репозиторий/релизы приватные, клиент не может получить их анонимно; токены GitHub в сборку не добавляются. Требования к ключам, переменным, хосту и выпуску: [инструкция обновлений](docs/app-updates.md).
 
 ## Проверки и архитектура
 

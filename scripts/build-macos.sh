@@ -13,7 +13,9 @@ if [[ -n "${OKSANA_UPDATE_MANIFEST_URL:-}" ]]; then
   fi
   defines+=("--dart-define=OKSANA_UPDATE_MANIFEST_URL=$OKSANA_UPDATE_MANIFEST_URL")
 fi
-flutter build macos --release "${defines[@]}"
+name="$(python3 scripts/release_version.py name)"
+build="$(python3 scripts/release_version.py build)"
+flutter build macos --release --build-name="$name" --build-number="$build" "${defines[@]}"
 
 # Opt-in local distribution package; no upload or Gatekeeper bypass.
 if [[ "${OKSANA_BUILD_UPDATE_DMG:-}" == 1 ]]; then
