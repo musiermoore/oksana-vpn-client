@@ -1,0 +1,63 @@
+# Independent Android, Windows and macOS releases
+
+One source repository, one `pubspec.yaml` semantic version, one release builder per platform. No source architecture refactor is needed. A version may be published on Android and Windows independently at the same source version, or a platform may ship a later version while another remains unchanged. The derived internal build number is unchanged: e.g. `0.2.2` → `2003`. Increase `pubspec.yaml` when preparing a new version; never move a published tag.
+
+## Build and publish
+
+In the GitHub Actions **Build and release Oksana VPN** workflow, choose `platform=android` or `platform=windows`. With `publish=false` (default), only the chosen platform is built and its verified artifact is uploaded to Actions. No release, tag or update feed is changed. Each workflow runs the common updater tests, then its chosen native builder/verifier; the other builder skips entirely.
+
+After an authorized version bump and commit/push to `main`, choose one publication route:
+
+```sh
+# Example only: Android 0.2.2. This tag becomes Latest for legacy clients.
+# git tag v0.2.2
+# git push origin refs/tags/v0.2.2
+
+# Example only: Windows 0.2.2, independent release and NOT Latest.
+# git tag windows-v0.2.2
+# git push origin refs/tags/windows-v0.2.2
+
+# Or explicitly choose one platform via manual workflow (no tag push needed):
+# gh workflow run build-client-update.yml --ref main -f platform=android -f publish=true
+# gh workflow run build-client-update.yml --ref main -f platform=windows -f publish=true
+```
+
+Tags must match the source semantic version exactly and point to a main-history commit. The same tag cannot be reused for a different source or artifact. The Android signing certificate must match the configured stable pin; Windows SignPath/PFX verification remains mandatory unless the owner explicitly sets `OKSANA_WINDOWS_UNSIGNED_MANUAL_TAG` to the exact **Windows platform tag**, e.g. `windows-v0.2.2`. That opt-in is version-scoped, never a fallback after signing failed. Manual unsigned Windows builds have no embedded update endpoint, no publisher pin and no manifest. They cannot change/remove a previous valid signed Windows feed entry. Users need one manual signed upgrade to establish the trusted publisher pin.
+
+## Compatibility and stable feed
+
+Already installed Android 0.2.1 reads `https://github.com/musiermoore/oksana-vpn-client/releases/latest/download/manifest.json` and requires plain `vX.Y.Z` asset tags. Keep that endpoint indefinitely: **Android uses plain `vX.Y.Z` tags and is the only platform marked Latest**. Each new Android release includes its own Android-only `manifest.json` with the signed APK digest. This is the compatibility bridge release: 0.2.1 can upgrade to the next normal Android release without reinstalling. Existing signed Android certificate stays the same.
+
+New Android/Windows builds embed the official fixed feed:
+
+```
+https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/manifest.json
+```
+
+The client trusts cross-origin GitHub release assets only for this exact public repository/branch/path. Android entries still require `vX.Y.Z`; Windows entries require `windows-vX.Y.Z`. Artifact URLs cannot use Latest, different repositories, credentials, query strings, or arbitrary CDN links. GitHub's existing narrow signed CDN redirect handling remains. APK and Authenticode validation, exact package/product version and pinned Windows publisher checks are unchanged. Mac is deliberately manual only in this feed.
+
+The first successful eligible platform release initializes `update-feed` using the pinned SHA256-verified Android 0.2.1 manifest already published. No feed branch or release is created merely by deploying this code. Publication is serialized; after the selected installer has been verified, its release is created as draft and uploaded hashes/sizes are checked. Then the release is made public (Android Latest or Windows explicitly not Latest). Finally the new feed is one normal forward-only Git commit, not a mutable release asset overwritten in place. The other platform's existing entry is preserved exactly. Versions cannot decrease or replace a same-version entry with different bytes. If another writer races or publication fails, the previous feed remains intact; rerun **only the failed publication job**, which reuses the already built artifact. A published release can resume feed synchronization only if its exact original asset names, sizes and digests match. Never force-push the feed branch or overwrite a partially uploaded draft; inspect drafts manually. The workflow uses contents-write only in publication, with the signing secrets confined to their builder.
+
+This means Android and Windows can ship in any order; Android legacy upgrades work as long as future manual releases never claim Latest. If the branch is briefly absent before initial feed publication, old Android clients still use the legacy endpoint; a new build-only artifact has no live feed until an eligible release initializes it. No unsafe fallback occurs.
+
+## macOS (local only)
+
+There is no hosted macOS CI job. Continue building on an Apple Silicon Mac with the existing documented build scripts and verified local DMG; `OKSANA_UPDATE_MANIFEST_URL=''` keeps manual installs out of automatic updates. Upload a separately reviewed local artifact via **`macos-vX.Y.Z`**, explicitly **not Latest** (and never include it in `update-feed`). Ensure the source tag matches the app version and build, and the release notes accurately say whether notarization or signing was performed. To include the verified local DMG in the permanent downloads catalog, generate a small manual-only descriptor on the Mac after building (it rechecks actual image version, ARM64 contents, code signature and SHA-256):
+
+```sh
+bash scripts/prepare-macos-download.sh build/release/oksana-vpn-macos-arm64.dmg
+```
+
+Attach both DMG and `macos-download.json` to the version-specific release. The descriptor is catalog metadata, not an update manifest. For example after explicit owner approval:
+
+```sh
+# gh release create macos-v0.2.2 --verify-tag --latest=false --title 'Oksana VPN macOS 0.2.2' --notes 'Manual ARM64 distribution; ad-hoc signed, not notarized.' build/release/oksana-vpn-macos-arm64.dmg build/release/macos-download.json
+```
+
+Do not use the example until the source tag exists and the actual local DMG passes verification. The local packaging script is authoritative for the actual filename. Automatic macOS feed integration would require a separately reviewed publisher verification policy before enabling it.
+
+## Permanent public download page
+
+Share [Latest downloads](https://github.com/musiermoore/oksana-vpn-client/releases/tag/latest) with users. This is a fixed `latest` tag used solely for a human-readable page with direct versioned installer links, version/size/SHA-256 and signing/manual-install labels. The page has **no uploaded installer or manifest assets**, never moves its tag, and is explicitly not GitHub's special Latest release. `/releases/latest/download/manifest.json` remains the old Android update bridge. The independent update feed remains the verified `update-feed` branch and never reads the catalog.
+
+The platform publication job refreshes the page after successfully publishing the verified version and updating the feed, if eligible. A manually published/edited `macos-vX.Y.Z` release with a valid local descriptor triggers the same serialized refresh. You can also run **Refresh public download page** from Actions on `main` (or `gh workflow run refresh-download-catalog.yml --ref main`); it does not build or upload any installer, change versioned release assets or tags, change the feed, or promote itself to Latest. It rejects a downgrade or changed same-version bytes instead of dropping a previous valid platform.

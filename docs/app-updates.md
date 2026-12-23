@@ -44,32 +44,15 @@ The runtime gate blocks installation while VPN is active or transitioning and re
 
 ## GitHub Actions and publication
 
-`Build and release Oksana VPN` (`.github/workflows/build-client-update.yml`) runs two independent release builders in parallel, exactly:
-
-| Platform | Artifact | Architecture |
-| --- | --- | --- |
-| Android | `oksana-vpn-android.apk` | Universal: ARM64, ARM32, x86_64 |
-| Windows | `oksana-vpn-windows-x64-setup.exe` | x64 |
-
-A final job verifies both platform artifacts exist and creates one `manifest.json` from eligible trusted update assets. It records versioned GitHub download URLs (`.../releases/download/v0.2.0/...`) and uploads a consolidated CI artifact. Manual workflow dispatch defaults to **build-only**; no release or tag is created unless `publish=true` is explicitly selected. A pushed matching tag also requests publication. Both paths are restricted to the official repository and the `main` history. Releases are assembled as drafts and made latest only after upload completion; existing releases are never replaced. The old debug/portable build workflows remain manual developer tools, not tag-triggered release pipelines.
+See [Independent platform releases](independent-platform-releases.md) for the current release process, tags, Android compatibility bridge and atomic feed. Choose exactly one platform (Android or Windows) per workflow run; macOS builds remain local.
 
 Set GitHub repository **secrets** (never commit these):
 
 - Android: `OKSANA_ANDROID_KEYSTORE_BASE64`, `OKSANA_ANDROID_KEYSTORE_PASSWORD`, `OKSANA_ANDROID_KEY_ALIAS`, `OKSANA_ANDROID_KEY_PASSWORD`. Required repo variable `OKSANA_ANDROID_SIGNER_SHA256` pins the stable APK signer in CI.
-- Windows: default provider is SignPath Foundation after eligibility/approval and configuration; see [SignPath setup](signpath-windows.md). `OKSANA_UPDATE_WINDOWS_SIGNER_SHA256` is always required (owner-verified leaf DER SHA-256, or comma-separated old/new pins). Alternative `OKSANA_WINDOWS_SIGNING_PROVIDER=pfx` uses `OKSANA_WINDOWS_SIGNER_PFX_BASE64`, `OKSANA_WINDOWS_SIGNER_PFX_PASSWORD` and `OKSANA_WINDOWS_TIMESTAMP_URL`. A valid signed Windows installer is mandatory before adding Windows to the manifest. The owner may explicitly set `OKSANA_WINDOWS_UNSIGNED_MANUAL_TAG` to the exact stable version tag (for example `v0.2.1`) to include an unsigned Windows installer for **manual installation only** in the same two-platform release. Its filename contains `UNSIGNED-bootstrap`, its update feed and trusted publisher pins are not embedded, and it is excluded from the update manifest. This version-scoped option never activates because signing failed. A later version defaults to the signed path; users of the unsigned Windows build must manually install the first trusted signed release once to enable in-app updates.
-- macOS: excluded from CI and GitHub release assets because hosted ARM64 runners are scarce. Local ARM64 builds and source remain supported; developer signing/notarization is not configured. See local build below.
+- Windows: default provider is SignPath Foundation after eligibility/approval and configuration; see [SignPath setup](signpath-windows.md). `OKSANA_UPDATE_WINDOWS_SIGNER_SHA256` is always required (owner-verified leaf DER SHA-256, or comma-separated old/new pins). Alternative `OKSANA_WINDOWS_SIGNING_PROVIDER=pfx` uses `OKSANA_WINDOWS_SIGNER_PFX_BASE64`, `OKSANA_WINDOWS_SIGNER_PFX_PASSWORD` and `OKSANA_WINDOWS_TIMESTAMP_URL`. A valid signed Windows installer is mandatory before adding Windows to the manifest. The owner may explicitly set `OKSANA_WINDOWS_UNSIGNED_MANUAL_TAG` to the exact Windows platform tag (for example `windows-v0.2.2`) to publish an unsigned Windows installer for **manual installation only** in an independent release. Its filename contains `UNSIGNED-bootstrap`, its update feed and trusted publisher pins are not embedded, and it is excluded from the update manifest. This version-scoped option never activates because signing failed. A later version defaults to the signed path; users of the unsigned Windows build must manually install the first trusted signed release once to enable in-app updates.
+- macOS: excluded from automatic CI and update-feed assets because hosted ARM64 runners are scarce. A separately verified local DMG can be attached manually in an independent macOS release marked not Latest. Local ARM64 builds and source remain supported; developer signing/notarization is not configured. See local build below.
 
-Build-only smoke test from the GitHub Actions UI: select the workflow; branch `main`; leave publish unchecked. Download CI artifact `oksana-client-release`. After prerequisites are configured and both native packages have been checked, increment `version: x.y.z` in pubspec, commit, and choose **one** publication route. Example commands (for the release owner to run deliberately):
-
-```sh
-# Option A: run workflow from main and approve publication
-# gh workflow run build-client-update.yml --ref main -f publish=true
-# Option B: after pushing the release commit to main, push its exact version tag
-# git tag 'v0.2.0'
-# git push origin 'v0.2.0'
-```
-
-A manual publish can create that exact tag at the source commit. A tag must match the plain pubspec semantic version, without a build suffix. If a draft release is left after an interrupted upload, inspect it manually before retrying; the pipeline will refuse to overwrite a release. The repo must eventually be public for anonymous client updates to work. This workflow does not change repository visibility, expose keys, or automatically publish merely on a branch commit.
+Build-only smoke test: select the workflow, branch `main`, choose `platform`, leave publish unchecked. Download the selected verified platform artifact from Actions. Follow the [independent release instructions](independent-platform-releases.md) for publishing. No tag or update feed is changed by a build-only run.
 
 ## macOS (optional)
 
@@ -84,6 +67,4 @@ For Android, preserve the original distribution signing key if a release APK has
 
 ### CI release graph
 
-The full release workflow validates the exact main/tag commit and plain semantic version once, then runs the platform-independent Flutter updater tests in `prepare`. Android and Windows jobs branch from this gate and run in parallel on separate OS runners, each checking out the same commit, restoring its own OS cache and preparing its required native SDK/toolchain. Platform-specific tests and signed/packaged artifact verification are independent and mandatory. `consolidate` runs only after both succeed and expects exactly two artifacts before generating the manifest (only Android is eligible if explicitly configured Windows manual-only mode applies). `publish` alone has repository-write permission and runs only on a stable semantic tag or the explicit publish choice.
-
-Standalone build-only workflows still run shared tests themselves. Local composite actions centralize the Flutter version and OS-specific cache setup, Android SDK setup, and common Flutter tests. Android APK verification is shared between standalone and stable CI; macOS DMG verification remains a local tool; signing credentials remain in their platform job, never in the common prepare job, caches, or build outputs.
+The full release workflow validates the exact main/tag commit, platform and semantic version, then runs the platform-independent Flutter updater tests in `prepare`. Only the selected Android or Windows job executes; the other is skipped. `publish` alone has repository-write permission and runs only on a matching platform tag or explicit publish choice after the selected native artifact checks succeed. Publication is serialized and the eligible update feed advances via a normal fast-forward commit. Standalone build-only workflows still run shared tests themselves. Local composite actions centralize Flutter and SDK setup. macOS packaging/verification remains local.

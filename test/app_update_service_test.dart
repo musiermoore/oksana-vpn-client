@@ -174,6 +174,71 @@ void main() {
     }
   });
 
+  test('official platform feed pins each platform to its independent version',
+      () {
+    final feed = Uri.parse(officialPlatformFeedUrl);
+    const base = 'https://github.com/musiermoore/oksana-vpn-client/releases';
+    const windows =
+        AppUpdateTarget('windows', 'x64', AppReleaseVersion(0, 2, 1, 2002));
+    final android = _asset(
+        arch: 'universal',
+        version: '0.2.2',
+        build: 2003,
+        url: '$base/download/v0.2.2/oksana-vpn-android.apk');
+    final win = _asset(
+        platform: 'windows',
+        arch: 'x64',
+        format: 'installer-exe',
+        version: '0.2.3',
+        build: 2004,
+        url: '$base/download/windows-v0.2.3/oksana-vpn-windows-x64-setup.exe');
+    final manifest = _manifest([android, win]);
+    expect(selectAppUpdateRelease(manifest, feed, _target)?.version.toString(),
+        '0.2.2+2003');
+    expect(selectAppUpdateRelease(manifest, feed, windows)?.version.toString(),
+        '0.2.3+2004');
+    for (final url in [
+      '$base/download/v0.2.3/oksana-vpn-windows-x64-setup.exe',
+      '$base/download/windows-v0.2.2/oksana-vpn-windows-x64-setup.exe',
+      '$base/latest/download/oksana-vpn-windows-x64-setup.exe',
+      'https://github.com/other/repo/releases/download/windows-v0.2.3/installer.exe',
+      'https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/app.exe',
+    ]) {
+      expect(
+          () => selectAppUpdateRelease(
+              _manifest([
+                {...win, 'url': url}
+              ]),
+              feed,
+              windows),
+          throwsFormatException);
+    }
+    final wrongFeed =
+        Uri.parse(officialPlatformFeedUrl.replaceFirst('update-feed', 'main'));
+    expect(() => selectAppUpdateRelease(manifest, wrongFeed, windows),
+        throwsFormatException);
+    final cdn = Uri.parse(
+        'https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/blob?sig=x');
+    expect(
+        canFollowAppUpdateRedirect(feed, Uri.parse(win['url']! as String), cdn),
+        isTrue);
+    expect(canFollowAppUpdateRedirect(feed, feed, cdn), isFalse);
+    const macos =
+        AppUpdateTarget('macos', 'arm64', AppReleaseVersion(0, 2, 1, 2002));
+    final manualMac = _asset(
+        platform: 'macos',
+        arch: 'arm64',
+        format: 'dmg',
+        version: '0.2.3',
+        build: 2004,
+        url: '$base/download/macos-v0.2.3/oksana-vpn-macos-arm64.dmg');
+    expect(selectAppUpdateRelease(_manifest([manualMac]), feed, macos), isNull);
+    expect(
+        canFollowAppUpdateRedirect(
+            wrongFeed, Uri.parse(win['url']! as String), cdn),
+        isFalse);
+  });
+
   test(
       'GitHub redirects permit only same asset pinning and exact HTTPS release CDN',
       () {

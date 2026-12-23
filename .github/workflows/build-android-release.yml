@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       EXPECTED_SIGNER: ${{ vars.OKSANA_ANDROID_SIGNER_SHA256 }}
-      UPDATE_MANIFEST_URL: https://github.com/musiermoore/oksana-vpn-client/releases/latest/download/manifest.json
+      UPDATE_MANIFEST_URL: https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/manifest.json
     steps:
       - uses: actions/checkout@v4
         with:

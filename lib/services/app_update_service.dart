@@ -11,6 +11,9 @@ import 'windows_update_handoff.dart';
 /// The release origin is part of the build, never configurable by a subscription.
 const appUpdateManifestUrl =
     String.fromEnvironment('OKSANA_UPDATE_MANIFEST_URL');
+const officialPlatformFeedUrl =
+    'https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/manifest.json';
+const _officialRepository = 'musiermoore/oksana-vpn-client';
 const _windowsSignerSha256 =
     String.fromEnvironment('OKSANA_UPDATE_WINDOWS_SIGNER_SHA256');
 
@@ -128,19 +131,34 @@ bool _safeHttps(Uri uri) =>
   return null;
 }
 
+bool _isOfficialPlatformFeed(Uri manifest) =>
+    manifest.toString() == officialPlatformFeedUrl;
+
+String? _githubManifestRepository(Uri manifest) =>
+    _isOfficialPlatformFeed(manifest)
+        ? _officialRepository
+        : _githubReleaseAsset(manifest)?.repository;
+
+String _expectedReleaseTag(Uri manifest, String platform, String version) =>
+    _isOfficialPlatformFeed(manifest) && platform != 'android'
+        ? '$platform-v$version'
+        : 'v$version';
+
 bool _trustedAssetUrl(Uri manifest, Uri asset) {
-  if (!_safeHttps(asset) || asset.origin != manifest.origin) return false;
-  final trustedGithub = _githubReleaseAsset(manifest);
-  if (trustedGithub == null) return true;
-  return _githubReleaseAsset(asset)?.repository == trustedGithub.repository;
+  if (!_safeHttps(asset)) return false;
+  final trustedRepository = _githubManifestRepository(manifest);
+  if (trustedRepository != null) {
+    return _githubReleaseAsset(asset)?.repository == trustedRepository;
+  }
+  return asset.origin == manifest.origin;
 }
 
 bool canFollowAppUpdateRedirect(Uri manifest, Uri current, Uri next) {
-  final trusted = _githubReleaseAsset(manifest);
+  final trustedRepository = _githubManifestRepository(manifest);
   final from = _githubReleaseAsset(current);
-  if (trusted == null ||
+  if (trustedRepository == null ||
       from == null ||
-      from.repository != trusted.repository ||
+      from.repository != trustedRepository ||
       !_safeHttps(next) ||
       next.port != 443) {
     return false;
@@ -170,6 +188,11 @@ AppUpdateRelease? selectAppUpdateRelease(
     String body, Uri manifest, AppUpdateTarget target) {
   if (!_safeHttps(manifest)) {
     throw const FormatException('Invalid release origin');
+  }
+  // macOS distribution is local/manual; this feed cannot advertise macOS
+  // until a reviewed publisher verification policy is implemented.
+  if (_isOfficialPlatformFeed(manifest) && target.platform == 'macos') {
+    return null;
   }
   final decoded = jsonDecode(body);
   if (decoded is! Map ||
@@ -202,8 +225,9 @@ AppUpdateRelease? selectAppUpdateRelease(
     }
     final version = AppReleaseVersion.parse(row['version'], row['build']);
     final url = manifest.resolve(row['url']);
-    if (_githubReleaseAsset(manifest) != null &&
-        (_githubReleaseAsset(url)?.tag != 'v${version.name}' ||
+    if (_githubManifestRepository(manifest) != null &&
+        (_githubReleaseAsset(url)?.tag !=
+                _expectedReleaseTag(manifest, target.platform, version.name) ||
             AppReleaseVersion.fromSemanticVersion(version.name).build !=
                 version.build)) {
       throw const FormatException(
