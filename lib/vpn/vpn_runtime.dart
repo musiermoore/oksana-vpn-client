@@ -14,12 +14,14 @@ class VpnRuntimeSnapshot {
   const VpnRuntimeSnapshot({
     required this.phase,
     this.errorMessage,
+    this.userInitiated = false,
     this.diagnostic,
     this.localProxyPorts = const [],
   });
 
   final VpnRuntimePhase phase;
   final String? errorMessage;
+  final bool userInitiated;
   final VpnDiagnostic? diagnostic;
   final List<int> localProxyPorts;
 }

@@ -50,6 +50,7 @@ class OksanaVpnService : VpnService() {
         private val worker = Executors.newSingleThreadExecutor()
         private var pending: Pair<VpnRequest, MethodChannel.Result>? = null
         private var active: OksanaVpnService? = null
+        private var instance: OksanaVpnService? = null
         private var registeredDialer = false
         @Volatile private var socketProtector: DialerController? = null
 
@@ -60,17 +61,40 @@ class OksanaVpnService : VpnService() {
         internal fun protectProbeSocket(fd: Int): Boolean =
             socketProtector?.protectFd(fd.toLong()) ?: true
 
-        private fun publish(state: String, ports: List<Int> = emptyList(), error: String? = null, stage: String? = null) {
+        internal fun killSwitchStatus(): Map<String, Any> = buildMap {
+            // VpnService's public Android 10+ APIs are meaningful only on a live
+            // service. Never infer lockdown from a Flutter preference or a VPN icon.
+            put("statusSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            instance?.let { service ->
+                service.androidAlwaysOn()?.let { put("alwaysOn", it) }
+                service.androidLockdown()?.let { put("lockdownEnabled", it) }
+                put("awaitingProfile", service.waitingForProfile)
+            }
+        }
+
+        private fun publish(
+            state: String,
+            ports: List<Int> = emptyList(),
+            error: String? = null,
+            stage: String? = null,
+            userInitiated: Boolean = false,
+        ) {
             snapshot = buildMap {
                 put("state", state)
                 put("ports", ports)
                 error?.let { put("error", it) }
                 stage?.let { put("stage", it) }
+                if (userInitiated) put("userInitiated", true)
             }
             onStateChanged?.invoke(snapshot)
+            instance?.let { runCatching { QuickActionsTile.refresh(it) } }
         }
 
         internal fun start(context: Context, request: VpnRequest, result: MethodChannel.Result) {
+            if (!request.tun && instance?.expectsTun() == true) {
+                result.error("lockdown_requires_tun", null, null)
+                return
+            }
             if (pending != null || active != null) {
                 result.error("busy", null, null)
                 return
@@ -86,6 +110,12 @@ class OksanaVpnService : VpnService() {
                 publish("error", error = "xray")
                 result.error("xray", null, null)
             }
+        }
+
+        internal fun stopFromQuickAction(): Boolean {
+            val service = active ?: return false
+            service.stopSession(userInitiated = true)
+            return true
         }
 
         internal fun stop(result: MethodChannel.Result) {
@@ -106,6 +136,9 @@ class OksanaVpnService : VpnService() {
     private val stopResults = mutableListOf<MethodChannel.Result>()
     private var stopping = false
     private var destroyed = false
+    private var systemStarted = false
+    private var waitingForProfile = false
+    private var deliberateStop = false
     private var notificationProfile: Pair<String, Boolean>? = null
     private var lastRx = TrafficStats.UNSUPPORTED.toLong()
     private var lastTx = TrafficStats.UNSUPPORTED.toLong()
@@ -137,26 +170,78 @@ class OksanaVpnService : VpnService() {
     private var dnsInstalled = false
     private var processFinderInstalled = false
 
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
+    private fun androidAlwaysOn(): Boolean? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching { isAlwaysOn }.getOrNull()
+        else null
+
+    private fun androidLockdown(): Boolean? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching { isLockdownEnabled }.getOrNull()
+        else null
+
+    private fun expectsTun(): Boolean = androidLockdown() == true || (androidAlwaysOn() ?: systemStarted)
+
+    // Android may start this service after a reboot, upgrade or process death.
+    // Runtime credentials remain memory-only. Do not silently substitute a
+    // different profile or open traffic when no user request is available.
+    private fun awaitProfile() {
+        waitingForProfile = true
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
+        val item = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("Oksana VPN: требуется подключение")
+            .setContentText("Откройте приложение и подключите VPN. Возможно, интернет заблокирован Android.")
+            .setSmallIcon(R.drawable.ic_vpn_status)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .build()
+        try {
+            enterForeground(item)
+        } catch (_: RuntimeException) {
+            waitingForProfile = false
+            stopSelf()
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            STOP -> stopSession()
+            STOP -> stopSession(userInitiated = true)
             START -> {
                 val waiting = pending
                 pending = null
                 if (waiting == null || active != null) {
-                    if (active == null) stopSelf(startId)
+                    if (active == null && !waitingForProfile) stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+                if (!waiting.first.tun && expectsTun()) {
+                    waiting.second.error("lockdown_requires_tun", null, null)
+                    awaitProfile()
+                    publish("disconnected")
                     return START_NOT_STICKY
                 }
                 active = this
+                waitingForProfile = false
+                deliberateStop = false
                 startResult = waiting.second
                 try {
-                    enterForeground(waiting.first)
+                    enterForeground(buildNotification(waiting.first.profileName, waiting.first.tun, null))
                     worker.execute { startSession(waiting.first) }
                 } catch (_: RuntimeException) {
                     finish("xray", "foreground")
                 }
             }
-            else -> if (active == null) stopSelf(startId)
+            VpnService.SERVICE_INTERFACE, null -> {
+                systemStarted = true
+                if (active == null && pending == null) {
+                    awaitProfile()
+                    publish("disconnected")
+                }
+            }
+            else -> if (active == null && !waitingForProfile) stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -318,12 +403,11 @@ class OksanaVpnService : VpnService() {
         }
     }
 
-    private fun enterForeground(request: VpnRequest) {
+    private fun enterForeground(item: Notification) {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Подключение Oksana VPN", NotificationManager.IMPORTANCE_LOW),
         )
-        val item = buildNotification(request.profileName, request.tun, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, item, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -353,18 +437,27 @@ class OksanaVpnService : VpnService() {
         else -> "$bytesPerSecond Б/с"
     }
 
-    private fun stopSession(error: String? = null, result: MethodChannel.Result? = null) {
+    private fun stopSession(
+        error: String? = null,
+        result: MethodChannel.Result? = null,
+        userInitiated: Boolean = false,
+    ) {
         if (active !== this) {
+            if (userInitiated) publish("disconnected", userInitiated = true)
             result?.success(snapshot)
-            stopSelf()
+            if (!waitingForProfile || !expectsTun()) stopSelf()
             return
         }
         result?.let(stopResults::add)
-        if (stopping) return
+        deliberateStop = deliberateStop || userInitiated
+        if (stopping) {
+            if (userInitiated) publish("stopping", userInitiated = true)
+            return
+        }
         stopping = true
         notificationProfile = null
         main.removeCallbacks(trafficUpdate)
-        publish("stopping")
+        publish("stopping", userInitiated = deliberateStop)
         worker.execute {
             closeSession()
             main.post { if (!destroyed) finish(error) }
@@ -392,27 +485,50 @@ class OksanaVpnService : VpnService() {
         startResult = null
         active = null
         stopping = false
-        publish(if (error == null) "disconnected" else "error", error = error, stage = stage)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        if (!destroyed && error != "revoked" && expectsTun()) {
+            awaitProfile()
+        } else {
+            waitingForProfile = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+        publish(
+            if (error == null) "disconnected" else "error",
+            error = error,
+            stage = stage,
+            userInitiated = deliberateStop || error == "revoked",
+        )
+        deliberateStop = false
         start?.error(error ?: "cancelled", null, stage?.let { mapOf("stage" to it) })
         stopResults.forEach { it.success(snapshot) }
         stopResults.clear()
     }
 
     override fun onRevoke() {
-        main.post { if (active === this) stopSession(error = "revoked") }
+        main.post {
+            if (active === this) {
+                stopSession(error = "revoked", userInitiated = true)
+            } else {
+                waitingForProfile = false
+                systemStarted = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                publish("disconnected", userInitiated = true)
+                stopSelf()
+            }
+        }
     }
 
     override fun onDestroy() {
         destroyed = true
+        waitingForProfile = false
+        if (instance === this) instance = null
         notificationProfile = null
         main.removeCallbacks(trafficUpdate)
         if (active === this) {
             stopping = true
             worker.execute {
                 closeSession()
-                main.post { if (active === this) finish("revoked") }
+                main.post { if (active === this) finish("service_destroyed") }
             }
         }
         super.onDestroy()

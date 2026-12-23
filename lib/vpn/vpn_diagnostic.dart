@@ -51,6 +51,8 @@ class VpnDiagnostic {
     'address_in_use': 'Локальный порт уже занят.',
     'geodata': 'Не удалось подготовить базы GeoIP / GeoSite.',
     'revoked': 'Android отозвал разрешение VPN.',
+    'lockdown_requires_tun': 'Постоянный VPN в Android требует режима TUN.',
+    'service_destroyed': 'Служба Android VPN была остановлена системой.',
     'busy': 'Компонент VPN уже занят.',
     'cancelled': 'Запуск VPN отменён.',
     'missing_runtime': 'Компонент VPN не найден.',

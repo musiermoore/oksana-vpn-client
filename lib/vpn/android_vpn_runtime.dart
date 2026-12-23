@@ -110,7 +110,10 @@ class AndroidVpnRuntime
       if (_disposed || operation != _operation) return;
       _preparing = false;
       if (error is PlatformException && error.code == 'cancelled') {
-        _update(const VpnRuntimeSnapshot(phase: VpnRuntimePhase.disconnected));
+        _update(const VpnRuntimeSnapshot(
+          phase: VpnRuntimePhase.disconnected,
+          userInitiated: true,
+        ));
         return;
       }
       final message = error is VpnRuntimeException
@@ -118,6 +121,8 @@ class AndroidVpnRuntime
           : _message(error is PlatformException ? error.code : null);
       _update(VpnRuntimeSnapshot(
           phase: VpnRuntimePhase.error,
+          userInitiated:
+              error is PlatformException && error.code == 'permission',
           errorMessage: message,
           diagnostic: VpnDiagnostic.fromError(error, stage: 'native_start')));
       throw VpnRuntimeException(message);
@@ -171,6 +176,7 @@ class AndroidVpnRuntime
     final ports = value['ports'];
     _update(VpnRuntimeSnapshot(
       phase: phase,
+      userInitiated: value['userInitiated'] == true,
       localProxyPorts:
           ports is List ? ports.whereType<int>().toList() : const [],
       diagnostic: phase == VpnRuntimePhase.error
@@ -184,6 +190,9 @@ class AndroidVpnRuntime
 
   static String _message(Object? code) => switch (code) {
         'permission' => 'Разрешите VPN в системном диалоге Android.',
+        'lockdown_requires_tun' =>
+          'При включённом постоянном VPN Android используйте режим TUN.',
+        'service_destroyed' => 'Служба Android VPN была остановлена системой.',
         'unsupported' =>
           'Смешанные правила по приложениям требуют Android 11 или новее.',
         'app_rules' =>

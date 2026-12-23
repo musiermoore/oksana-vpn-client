@@ -38,6 +38,8 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        AppUpdateChannel.register(this, messenger)
+        QuickActionsBridge.register(this, messenger)
         deepLinkChannel = MethodChannel(messenger, "oksanavpn/deep_links").also {
             it.setMethodCallHandler(::handleLinks)
         }
@@ -57,9 +59,11 @@ class MainActivity : FlutterActivity() {
             })
         }
         acceptLink(intent)
+        QuickActionsBridge.accept(intent)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        QuickActionsBridge.unregister(this)
         deepLinkChannel?.setMethodCallHandler(null)
         vpnChannel?.setMethodCallHandler(null)
         eventChannel?.setStreamHandler(null)
@@ -88,6 +92,7 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         acceptLink(intent)
+        QuickActionsBridge.accept(intent)
     }
 
     private fun acceptLink(source: Intent?) {
@@ -156,6 +161,14 @@ class MainActivity : FlutterActivity() {
 
     private fun handleVpn(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "killSwitchStatus" -> result.success(OksanaVpnService.killSwitchStatus())
+            "openVpnSettings" -> {
+                val opened = runCatching {
+                    startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+                    true
+                }.getOrDefault(false)
+                result.success(opened)
+            }
             "start" -> requestVpn(call, result)
             "stop" -> {
                 pendingPermission?.second?.error("cancelled", null, null)
