@@ -96,6 +96,16 @@ void main() {
         '0.2.1+2002');
     expect(selectAppUpdateRelease(manifest, _origin, macos)?.version.toString(),
         '0.2.1+2002');
+    final androidOnly = _manifest([
+      _asset(arch: 'universal', version: '0.2.1', build: 2002),
+    ]);
+    expect(selectAppUpdateRelease(androidOnly, _origin, windows), isNull);
+    expect(selectAppUpdateRelease(androidOnly, _origin, macos), isNull);
+    expect(
+        selectAppUpdateRelease(androidOnly, _origin, _target)
+            ?.version
+            .toString(),
+        '0.2.1+2002');
     expect(AppUpdateService(manifestUrl: '').configured, isFalse);
   });
 

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish GitHub release after all three signed/verified artifacts build
+        description: Publish GitHub release after both verified Android/Windows artifacts build
         type: boolean
         default: false
   push:
@@ -272,43 +272,8 @@ jobs:
           path: build/update-distribution/oksana-vpn-windows-x64-UNSIGNED-bootstrap.exe
           if-no-files-found: error
 
-  macos:
-    needs: prepare
-    runs-on: macos-15
-    env:
-      OKSANA_UPDATE_MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
-      OKSANA_BUILD_UPDATE_DMG: '1'
-      EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
-      EXPECTED_BUILD: ${{ needs.prepare.outputs.build }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-flutter
-      - name: Prepare ARM64 runtime
-        run: |
-          set -euo pipefail
-          [[ "$(uname -m)" == arm64 ]]
-          brew install xray
-          flutter pub get
-      - name: macOS native diagnostic fixtures
-        run: |
-          set -euo pipefail
-          xcrun swiftc macos/PrivilegedHelper/XrayStartupDiagnostics.swift macos/PrivilegedHelperTests/XrayStartupDiagnosticsTests.swift -o "$RUNNER_TEMP/oksana-diagnostic-fixtures"
-          "$RUNNER_TEMP/oksana-diagnostic-fixtures"
-      - name: Build and verify ARM64 DMG (ad-hoc private distribution)
-        run: |
-          set -euo pipefail
-          ./scripts/build-macos.sh
-          bash scripts/verify-macos-dmg.sh build/release/oksana-vpn-macos-arm64.dmg "$EXPECTED_VERSION" "$EXPECTED_BUILD"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: oksana-macos-arm64-update
-          path: build/release/oksana-vpn-macos-arm64.dmg
-          if-no-files-found: error
-
   consolidate:
-    needs: [prepare, android, windows, macos]
+    needs: [prepare, android, windows]
     runs-on: ubuntu-latest
     env:
       MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
@@ -323,10 +288,6 @@ jobs:
           path: release-assets
       - uses: actions/download-artifact@v4
         with:
-          name: oksana-macos-arm64-update
-          path: release-assets
-      - uses: actions/download-artifact@v4
-        with:
           name: ${{ needs.prepare.outputs.windows_mode == 'signed' && 'oksana-windows-signed-update' || 'oksana-windows-manual-release' }}
           path: release-assets
       - name: Generate one immutable manifest from only trusted update assets
@@ -334,10 +295,9 @@ jobs:
           WINDOWS_MODE: ${{ needs.prepare.outputs.windows_mode }}
         run: |
           set -euo pipefail
-          test "$(find release-assets -maxdepth 1 -type f | wc -l | tr -d ' ')" = 3
+          test "$(find release-assets -maxdepth 1 -type f | wc -l | tr -d ' ')" = 2
           args=(--manifest-url "$MANIFEST_URL"
-            --asset android universal apk release-assets/oksana-vpn-android.apk "$ASSET_BASE/oksana-vpn-android.apk"
-            --asset macos arm64 dmg release-assets/oksana-vpn-macos-arm64.dmg "$ASSET_BASE/oksana-vpn-macos-arm64.dmg")
+            --asset android universal apk release-assets/oksana-vpn-android.apk "$ASSET_BASE/oksana-vpn-android.apk")
           if [[ "$WINDOWS_MODE" == signed ]]; then
             test -f release-assets/oksana-vpn-windows-x64-setup.exe
             args+=(--asset windows x64 installer-exe release-assets/oksana-vpn-windows-x64-setup.exe "$ASSET_BASE/oksana-vpn-windows-x64-setup.exe")
@@ -349,9 +309,9 @@ jobs:
           fi
           python3 scripts/generate-update-manifest.py "${args[@]}" --output release-assets/manifest.json
           if [[ "$WINDOWS_MODE" == signed ]]; then
-            jq -e '([.releases[].platform]|sort) == ["android","macos","windows"]' release-assets/manifest.json
+            jq -e '([.releases[].platform]|sort) == ["android","windows"]' release-assets/manifest.json
           else
-            jq -e '([.releases[].platform]|sort) == ["android","macos"]' release-assets/manifest.json
+            jq -e '([.releases[].platform]|sort) == ["android"]' release-assets/manifest.json
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -397,7 +357,7 @@ jobs:
           # Draft first: latest remains unchanged until all assets are uploaded.
           args=("$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Oksana VPN $TAG" --draft)
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--verify-tag); fi
-          notes='Android universal APK (release-signed); macOS ARM64 DMG (ad-hoc signed, not notarized).'
+          notes='Android universal APK (release-signed).'
           if [[ "$WINDOWS_MODE" == signed ]]; then
             windows_file=oksana-vpn-windows-x64-setup.exe
             notes+=$'\nWindows x64 installer is Authenticode-signed.'
@@ -409,15 +369,15 @@ jobs:
           fi
           gh release create "${args[@]}" --notes "$notes" \
             release-assets/oksana-vpn-android.apk "release-assets/$windows_file" \
-            release-assets/oksana-vpn-macos-arm64.dmg release-assets/manifest.json
-          # Check the draft's exact four uploaded assets and their server-reported digest/size.
+            release-assets/manifest.json
+          # Check the draft's exact three uploaded assets and their server-reported digest/size.
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > "$RUNNER_TEMP/release.json"
           python3 - "$RUNNER_TEMP/release.json" "$windows_file" <<'PYCODE'
           import hashlib, json, pathlib, sys
           release = json.loads(pathlib.Path(sys.argv[1]).read_text())
           assert release['isDraft'] is True
-          expected = {'oksana-vpn-android.apk', sys.argv[2], 'oksana-vpn-macos-arm64.dmg', 'manifest.json'}
-          assert len(release['assets']) == 4 and {a['name'] for a in release['assets']} == expected
+          expected = {'oksana-vpn-android.apk', sys.argv[2], 'manifest.json'}
+          assert len(release['assets']) == 3 and {a['name'] for a in release['assets']} == expected
           for asset in release['assets']:
               path = pathlib.Path('release-assets') / asset['name']
               assert asset['state'] == 'uploaded' and asset['size'] == path.stat().st_size
