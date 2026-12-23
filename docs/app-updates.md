@@ -1,0 +1,77 @@
+# Oksana VPN application updates (private distribution)
+
+The client checks an owner-controlled release manifest at launch and when it resumes (at most once every 12 hours per running app), and exposes a manual check under Settings. It never downloads/installs an update without the user's confirmation. Debug clients do not make background checks. The release host is a **build-time** `OKSANA_UPDATE_MANIFEST_URL` Dart define; without it the checker is inactive and manual checks explain that the feed is not configured. The official GitHub release workflow embeds `https://github.com/musiermoore/oksana-vpn-client/releases/latest/download/manifest.json`. While the repo/releases are private, unauthenticated updates cannot fetch them; no GitHub token is embedded. Do not reuse the subscription endpoint or accept a feed from a subscription.
+
+## Release host contract
+
+Host a small JSON document and finalized artifacts on one exact HTTPS origin (hostname and port). Ordinary feeds reject redirects and foreign-origin download links. GitHub Releases alone permits a bounded HTTPS redirect from the configured repository’s release asset to the same asset at a tag, then to the exact GitHub release-asset CDN hosts (`release-assets.githubusercontent.com` or `objects.githubusercontent.com`); no arbitrary redirects, credentials or cookies. GitHub manifest asset URLs must name the same repository and exact immutable full version tag. Serve artifacts with identity encoding; upload/verify all final files in a draft release before setting it latest. Use a dedicated controlled host, normal TLS validation and restricted publishing permissions. The APK additionally must have the same application ID, current signing certificate(s), and the manifest's version/build; Windows installer must have a valid Authenticode signature with the build-pinned signing certificate AND signed product identity, x64 installer description/original filename, and exact full semantic version/build matching the manifest. macOS opens the verified disk image with normal OS quarantine; it does not replace the app automatically or bypass Gatekeeper. The manifest is trusted over HTTPS, supplemented by per-platform verification; SHA-256 alone is not protection against a compromised publisher/host.
+
+Example manifest (placeholders, not a live feed):
+
+```json
+{
+  "schema": 1,
+  "releases": [
+    {"platform": "android", "arch": "universal", "version": "0.2.0", "build": 2,
+     "format": "apk", "url": "oksana-vpn-android.apk", "size": 123,
+     "sha256": "<64 hex digits of the FINAL signed APK>", "notes": "Обновление клиента"},
+    {"platform": "windows", "arch": "x64", "version": "0.2.0", "build": 2,
+     "format": "installer-exe", "url": "oksana-vpn-windows-x64-setup.exe", "size": 123,
+     "sha256": "<64 hex digits of the FINAL signed installer>"}
+  ]
+}
+```
+
+Android supports `universal` or matching `arm64-v8a`, `armeabi-v7a`, `x86_64`; Windows `x64`; macOS `arm64` with `format: dmg`. A version must strictly increase; Android's version code must increase independently. Increment `version: x.y.z+build` in `pubspec.yaml` for every distribution and do not override Flutter's build name/number flags (desktop version is read from the bundled pubspec). For each platform generate metadata **after** signing. `scripts/generate-update-manifest.py` computes exact size and SHA-256 and can accept multiple repeated `--asset PLATFORM ARCH FORMAT FILE URL` arguments (relative URLs resolve against ordinary manifests; GitHub releases require version-pinned URLs). Never hand-write hashes or sign/change an artifact after generating metadata.
+
+## Android (priority)
+
+Current debug APKs use a local/debug signer and cannot be upgraded in place by a new production signer. A debug install may need manual removal and reinstallation once when switching distribution keys. That can remove local app data; never do it silently. Create one stable private distribution keystore and retain it securely; future APKs must use that same signer. This updater intentionally targets sideloaded APKs, not Play Store distribution: use the Play Store's update mechanism instead for Google Play variants and remove `REQUEST_INSTALL_PACKAGES` from that variant if needed.
+
+Set `OKSANA_ANDROID_KEYSTORE` (absolute file path), `OKSANA_ANDROID_KEYSTORE_PASSWORD`, `OKSANA_ANDROID_KEY_ALIAS`, `OKSANA_ANDROID_KEY_PASSWORD` outside Git. Build:
+
+```sh
+flutter build apk --release --dart-define="OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL"
+```
+
+Run `apksigner verify` on the generated APK, check the installed signing identity matches, then generate metadata. Android prompts for trusted-source permission if disabled and subsequently uses the OS package installation screen. No silent install. Verify on a device with an earlier release-signed installation; signature mismatch is rejected and leaves the existing app intact.
+
+## Windows (priority)
+
+The previous ZIP is a portable bundle, not an installer. `scripts/build-windows.ps1 -Installer` uses Inno Setup 6 to create a per-user installable `.exe` (the existing ZIP remains available for manual installs). To enable updates, set `OKSANA_UPDATE_MANIFEST_URL` and `OKSANA_UPDATE_WINDOWS_SIGNER_SHA256` to the URL and SHA-256 of the DER-encoded publisher certificate (not the conventional SHA-1 thumbprint; use `[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($certificate.RawData)).Replace('-', '')`). Sign the resulting installer with that certificate and verify its Authenticode signature. The client refuses to launch an unsigned/untrusted installer, one whose publisher certificate does not match its pin, or one with incorrect signed PE identity/full version resources. This also rejects older or unrelated installers signed with the same certificate. Inno writes these resources from the exact bundled pubspec version. Certificate rotation requires distributing a build with the new pin deliberately; do not make the manifest itself a source of trusted pins. A portable user can switch to the installer once; it creates a per-user install and preserves existing Flutter/secure-storage user settings rather than deleting them. Updates from an installed copy use the same Inno AppId and location.
+
+The runtime gate blocks installation while VPN is active or transitioning and rechecks immediately before handoff. On Windows 10/11, disconnect VPN before accepting installation. The setup runs interactively (not as a silent elevated command). Test upgrade from an older signed Windows install on a dedicated test machine, including shutdown, helper cleanup, and settings retention. Do not publish unverified installers.
+
+## GitHub Actions and publication
+
+`Build and release Oksana VPN` (`.github/workflows/build-client-update.yml`) runs three independent release builders in parallel, exactly:
+
+| Platform | Artifact | Architecture |
+| --- | --- | --- |
+| Android | `oksana-vpn-android.apk` | Universal: ARM64, ARM32, x86_64 |
+| Windows | `oksana-vpn-windows-x64-setup.exe` | x64 |
+| macOS | `oksana-vpn-macos-arm64.dmg` | ARM64 only |
+
+A final job verifies all three artifacts exist and creates one `manifest.json` from their final bytes. It records versioned GitHub download URLs (`.../releases/download/v0.2.0+2/...`) and uploads a consolidated CI artifact. Manual workflow dispatch defaults to **build-only**; no release or tag is created unless `publish=true` is explicitly selected. A pushed matching tag also requests publication. Both paths are restricted to the official repository and the `main` history. Releases are assembled as drafts and made latest only after upload completion; existing releases are never replaced. The old debug/portable build workflows remain manual developer tools, not tag-triggered release pipelines.
+
+Set GitHub repository **secrets** (never commit these):
+
+- Android: `OKSANA_ANDROID_KEYSTORE_BASE64`, `OKSANA_ANDROID_KEYSTORE_PASSWORD`, `OKSANA_ANDROID_KEY_ALIAS`, `OKSANA_ANDROID_KEY_PASSWORD`. Optional repo variable `OKSANA_ANDROID_SIGNER_SHA256` verifies a stable APK signer in CI.
+- Windows: `OKSANA_WINDOWS_SIGNER_PFX_BASE64`, `OKSANA_WINDOWS_SIGNER_PFX_PASSWORD`; variables `OKSANA_UPDATE_WINDOWS_SIGNER_SHA256` (publisher DER SHA-256) and `OKSANA_WINDOWS_TIMESTAMP_URL` (trusted timestamp endpoint). The installer itself is signed and verified before manifest generation.
+- macOS: current pipeline builds and verifies the **ad-hoc signed/not notarized** private-distribution DMG. An Apple Developer ID certificate and notarization are public-release recommendations, not automatically created or purchased. See below.
+
+Build-only smoke test from the GitHub Actions UI: select the workflow; branch `main`; leave publish unchecked. Download CI artifact `oksana-client-release`. After prerequisites are configured and the three native packages have been checked, increment `version: x.y.z+build` in pubspec, commit, and choose **one** publication route. Example commands (for the release owner to run deliberately):
+
+```sh
+# Option A: run workflow from main and approve publication
+# gh workflow run build-client-update.yml --ref main -f publish=true
+# Option B: after pushing the release commit to main, push its exact version tag
+# git tag 'v0.2.0+2'
+# git push origin 'v0.2.0+2'
+```
+
+A manual publish can create that exact tag at the source commit. A tag must match the complete pubspec version including build; no `v0.2.0` without `+2`. If a draft release is left after an interrupted upload, inspect it manually before retrying; the pipeline will refuse to overwrite a release. The repo must eventually be public for anonymous client updates to work. This workflow does not change repository visibility, expose keys, or automatically publish merely on a branch commit.
+
+## macOS (optional)
+
+`OKSANA_BUILD_UPDATE_DMG=1 OKSANA_UPDATE_MANIFEST_URL=... ./scripts/build-macos.sh` generates a DMG using the existing local Flutter/Homebrew Xray toolchain. The client downloads and verifies the DMG, marks the image quarantined, and opens it using `/usr/bin/open`. The user quits the old app and copies the new app into Applications. For public distribution, sign/notarize the final application and DMG using your Apple Developer identity; the current automated ad-hoc build is not equivalent to a notarized release. If re-signing nested helper binaries, regenerate their fingerprint manifest before signing the outer app, and regenerate the release manifest after the final signed/notarized DMG is produced. Updating the VPN helper may still require the usual separate system authorization. Never suppress Gatekeeper or automatically manipulate the installed root helper during an application update.

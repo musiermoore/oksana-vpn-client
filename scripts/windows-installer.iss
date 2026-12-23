@@ -1,0 +1,40 @@
+; Supply BundleDir, OutputDir, AppVersion and FullVersion from build-windows.ps1.
+; The signed installer is the update artifact; the portable ZIP stays separate.
+[Setup]
+AppId={{E57CD1A2-A7D6-4EC3-B74B-12B927D88716}
+AppName=Oksana VPN
+AppVersion={#AppVersion}
+AppPublisher=Oksana VPN
+; Authenticode signs these product-specific version resources. The app verifies
+; the full version (including Flutter build) and installer identity before launch.
+VersionInfoProductName=Oksana VPN Client Setup
+VersionInfoDescription=Oksana VPN Client x64 Installer
+VersionInfoOriginalFileName=oksana-vpn-windows-x64-setup.exe
+VersionInfoProductTextVersion={#FullVersion}
+DefaultDirName={localappdata}\Programs\Oksana VPN
+DefaultGroupName=Oksana VPN
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir={#OutputDir}
+OutputBaseFilename=oksana-vpn-windows-x64-setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
+UninstallDisplayIcon={app}\oksana_vpn_desktop.exe
+DisableProgramGroupPage=yes
+
+[Files]
+Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\Oksana VPN"; Filename: "{app}\oksana_vpn_desktop.exe"
+Name: "{autodesktop}\Oksana VPN"; Filename: "{app}\oksana_vpn_desktop.exe"; Tasks: desktopicon
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+[Run]
+Filename: "{app}\oksana_vpn_desktop.exe"; Description: "Launch Oksana VPN"; Flags: nowait postinstall skipifsilent

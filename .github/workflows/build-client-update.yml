@@ -1,0 +1,320 @@
+name: Build and release Oksana VPN
+
+# Build-only by default. A tag push or the explicit publish checkbox is the
+# sole path to a GitHub Release. Pull requests never invoke signing jobs.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish GitHub release after all three signed/verified artifacts build
+        type: boolean
+        default: false
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oksana-client-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+      tag: ${{ steps.version.outputs.tag }}
+      manifest_url: ${{ steps.version.outputs.manifest_url }}
+      asset_base: ${{ steps.version.outputs.asset_base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release source and exact pubspec version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == 'musiermoore/oksana-vpn-client' ]] || { echo 'Build releases only in the official repository.' >&2; exit 1; }
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main || { echo 'Tag must point to a main-branch commit.' >&2; exit 1; }
+          elif [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo 'Run release builds from main.' >&2; exit 1
+          fi
+          python3 - <<'PYCODE'
+          import os, pathlib, re
+          text = pathlib.Path('pubspec.yaml').read_text()
+          match = re.search(r'^version:\s*((?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8}))\+([1-9][0-9]*)\s*$', text, re.M)
+          if not match or int(match[2]) > 2_100_000_000:
+              raise SystemExit('Invalid stable pubspec version/build')
+          name, build = match.groups()
+          tag = f'v{name}+{build}'
+          if os.environ['GITHUB_REF_TYPE'] == 'tag' and os.environ['GITHUB_REF_NAME'] != tag:
+              raise SystemExit(f'Tag must exactly match pubspec: {tag}')
+          base = 'https://github.com/musiermoore/oksana-vpn-client/releases'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              for key, value in {'version':name, 'build':build, 'tag':tag,
+                  'manifest_url':f'{base}/latest/download/manifest.json',
+                  'asset_base':f'{base}/download/{tag}'}.items():
+                  print(f'{key}={value}', file=out)
+          PYCODE
+          tag="$(sed -n 's/^tag=//p' "$GITHUB_OUTPUT")"
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            [[ "$(git rev-list -n 1 "$tag")" == "$(git rev-parse HEAD)" ]] || { echo 'Existing release tag points to another commit.' >&2; exit 1; }
+          fi
+
+  android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    env:
+      UPDATE_MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
+      EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
+      EXPECTED_BUILD: ${{ needs.prepare.outputs.build }}
+      EXPECTED_SIGNER: ${{ vars.OKSANA_ANDROID_SIGNER_SHA256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+      - name: Targeted tests
+        run: |
+          flutter pub get
+          flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart test/android_xray_configuration_test.dart
+      - name: Prepare distribution keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OKSANA_ANDROID_KEYSTORE_BASE64 }}
+          OKSANA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.OKSANA_ANDROID_KEYSTORE_PASSWORD }}
+          OKSANA_ANDROID_KEY_ALIAS: ${{ secrets.OKSANA_ANDROID_KEY_ALIAS }}
+          OKSANA_ANDROID_KEY_PASSWORD: ${{ secrets.OKSANA_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$UPDATE_MANIFEST_URL" && test -n "$KEYSTORE_BASE64"
+          test -n "$OKSANA_ANDROID_KEYSTORE_PASSWORD" && test -n "$OKSANA_ANDROID_KEY_ALIAS" && test -n "$OKSANA_ANDROID_KEY_PASSWORD"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/oksana-distribution.jks"
+          echo "OKSANA_ANDROID_KEYSTORE=$RUNNER_TEMP/oksana-distribution.jks" >> "$GITHUB_ENV"
+      - name: Build signed universal APK
+        env:
+          OKSANA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.OKSANA_ANDROID_KEYSTORE_PASSWORD }}
+          OKSANA_ANDROID_KEY_ALIAS: ${{ secrets.OKSANA_ANDROID_KEY_ALIAS }}
+          OKSANA_ANDROID_KEY_PASSWORD: ${{ secrets.OKSANA_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          flutter build apk --release --no-pub --target-platform android-arm,android-arm64,android-x64 "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UPDATE_MANIFEST_URL"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          signer_info="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk")"
+          if [[ -n "$EXPECTED_SIGNER" ]]; then
+            signer="$(printf '%s\n' "$signer_info" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+            [[ "${signer,,}" == "${EXPECTED_SIGNER,,}" ]] || { echo 'APK signer pin mismatch' >&2; exit 1; }
+          fi
+          badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")"
+          printf '%s\n' "$badging" | grep -F "package: name='ru.oksana1984.oksanavpn' versionCode='$EXPECTED_BUILD' versionName='$EXPECTED_VERSION'"
+          python3 - "$apk" <<'PYCODE'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              actual = {name.split('/')[1] for name in apk.namelist() if name.startswith('lib/') and name.endswith('/libapp.so')}
+          assert actual == {'arm64-v8a', 'armeabi-v7a', 'x86_64'}, actual
+          PYCODE
+          mkdir -p build/update-distribution
+          cp "$apk" build/update-distribution/oksana-vpn-android.apk
+      - name: Remove distribution key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/oksana-distribution.jks"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oksana-android-signed-update
+          path: build/update-distribution/oksana-vpn-android.apk
+          if-no-files-found: error
+
+  windows:
+    needs: prepare
+    runs-on: windows-2022
+    env:
+      OKSANA_UPDATE_MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
+      OKSANA_UPDATE_WINDOWS_SIGNER_SHA256: ${{ vars.OKSANA_UPDATE_WINDOWS_SIGNER_SHA256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          if (-not $env:OKSANA_UPDATE_MANIFEST_URL -or $env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
+            throw 'Configure the manifest URL and signer SHA-256 fingerprint first.'
+          }
+          flutter pub get
+          flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Update service tests failed.' }
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
+          }
+          ./scripts/build-windows.ps1 -Architecture x64 -Installer
+      - name: Sign and verify installer
+        shell: pwsh
+        env:
+          PFX_BASE64: ${{ secrets.OKSANA_WINDOWS_SIGNER_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.OKSANA_WINDOWS_SIGNER_PFX_PASSWORD }}
+          TIMESTAMP_URL: ${{ vars.OKSANA_WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:PFX_BASE64 -or -not $env:TIMESTAMP_URL) { throw 'Windows signing configuration is missing.' }
+          $path = Join-Path $env:RUNNER_TEMP 'oksana-distribution.pfx'
+          try {
+            [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:PFX_BASE64))
+            $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            if ($null -eq $signTool) { throw 'Windows signing tool not available.' }
+            $installer = 'build/release/oksana-vpn-windows-x64-setup.exe'
+            & $signTool.FullName sign /f $path /p "$env:PFX_PASSWORD" /fd SHA256 /tr "$env:TIMESTAMP_URL" /td SHA256 $installer
+            if ($LASTEXITCODE -ne 0) { throw 'Windows signing failed.' }
+            $sig = Get-AuthenticodeSignature -LiteralPath $installer
+            if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { throw 'Authenticode signature failed verification.' }
+            $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($sig.SignerCertificate.RawData)).Replace('-', '')
+            if ($hash -ine $env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256) { throw 'Installer signer does not match the client pin.' }
+            $versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+\s*$' } | Select-Object -First 1
+            if ($versionLine -notmatch '^version:\s*([0-9]+\.[0-9]+\.[0-9]+\+[0-9]+)\s*$') { throw 'Invalid installer version.' }
+            $expectedVersion = $Matches[1]
+            $info = (Get-Item -LiteralPath $installer).VersionInfo
+            if ($info.ProductName -cne 'Oksana VPN Client Setup' -or $info.FileDescription -cne 'Oksana VPN Client x64 Installer' -or $info.OriginalFilename -cne 'oksana-vpn-windows-x64-setup.exe' -or $info.ProductVersion -cne $expectedVersion) { throw 'Installer product/version metadata failed verification.' }
+            New-Item -ItemType Directory -Force build/update-distribution | Out-Null
+            Copy-Item $installer build/update-distribution/oksana-vpn-windows-x64-setup.exe
+          } finally {
+            Remove-Item $path -ErrorAction SilentlyContinue -Force
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oksana-windows-signed-update
+          path: build/update-distribution/oksana-vpn-windows-x64-setup.exe
+          if-no-files-found: error
+
+  macos:
+    needs: prepare
+    runs-on: macos-15
+    env:
+      OKSANA_UPDATE_MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
+      OKSANA_BUILD_UPDATE_DMG: '1'
+      EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
+      EXPECTED_BUILD: ${{ needs.prepare.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - name: Prepare ARM64 runtime
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]]
+          brew install xray
+          flutter pub get
+          flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart
+      - name: Build and verify ARM64 DMG (ad-hoc private distribution)
+        run: |
+          set -euo pipefail
+          ./scripts/build-macos.sh
+          app=build/macos/Build/Products/Release/oksana_vpn_desktop.app
+          [[ "$(lipo -archs "$app/Contents/MacOS/oksana_vpn_desktop")" == arm64 ]]
+          [[ "$(lipo -archs "$app/Contents/Resources/vpn-helper")" == arm64 ]]
+          [[ "$(lipo -archs "$app/Contents/Resources/xray")" == arm64 ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" == "$EXPECTED_VERSION" ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")" == "$EXPECTED_BUILD" ]]
+          codesign --verify --deep --strict "$app"
+          hdiutil verify build/release/oksana-vpn-macos-arm64.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oksana-macos-arm64-update
+          path: build/release/oksana-vpn-macos-arm64.dmg
+          if-no-files-found: error
+
+  consolidate:
+    needs: [prepare, android, windows, macos]
+    runs-on: ubuntu-latest
+    env:
+      MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
+      ASSET_BASE: ${{ needs.prepare.outputs.asset_base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'oksana-*-update'
+          merge-multiple: true
+          path: release-assets
+      - name: Generate one immutable manifest from exactly the three verified installers
+        run: |
+          set -euo pipefail
+          test "$(find release-assets -maxdepth 1 -type f | wc -l | tr -d ' ')" = 3
+          python3 scripts/generate-update-manifest.py --manifest-url "$MANIFEST_URL" \
+            --asset android universal apk release-assets/oksana-vpn-android.apk "$ASSET_BASE/oksana-vpn-android.apk" \
+            --asset windows x64 installer-exe release-assets/oksana-vpn-windows-x64-setup.exe "$ASSET_BASE/oksana-vpn-windows-x64-setup.exe" \
+            --asset macos arm64 dmg release-assets/oksana-vpn-macos-arm64.dmg "$ASSET_BASE/oksana-vpn-macos-arm64.dmg" \
+            --output release-assets/manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oksana-client-release
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish == true)
+    needs: [prepare, consolidate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: oksana-client-release
+          path: release-assets
+      - name: Publish completed release (never overwrite previous assets)
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == 'musiermoore/oksana-vpn-client' ]]
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to overwrite immutable assets.' >&2; exit 1
+          fi
+          # Never move the latest pointer backwards if a stale tag is pushed.
+          latest="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
+          if [[ -n "$latest" ]]; then
+            python3 - "$latest" "$TAG" <<'PYCODE'
+          import re, sys
+          def version(tag):
+              m = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)(?:\+(\d+))?', tag)
+              if not m: raise SystemExit('Existing latest release tag has unexpected format; review manually.')
+              return tuple(int(n or 0) for n in m.groups())
+          if version(sys.argv[2]) <= version(sys.argv[1]):
+              raise SystemExit('Refusing to publish a stale version as latest.')
+          PYCODE
+          fi
+          # Draft first: latest remains unchanged until all assets are uploaded.
+          args=("$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Oksana VPN $TAG" --draft)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--verify-tag); fi
+          gh release create "${args[@]}" --notes 'Android universal, Windows x64, macOS ARM64. macOS DMG is ad-hoc signed, not notarized.' \
+            release-assets/oksana-vpn-android.apk release-assets/oksana-vpn-windows-x64-setup.exe \
+            release-assets/oksana-vpn-macos-arm64.dmg release-assets/manifest.json
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

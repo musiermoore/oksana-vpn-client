@@ -1,6 +1,9 @@
 param(
     [ValidateSet('x64')]
-    [string] $Architecture = 'x64'
+    [string] $Architecture = 'x64',
+    [switch] $Installer,
+    [string] $UpdateManifestUrl = $env:OKSANA_UPDATE_MANIFEST_URL,
+    [string] $UpdateSignerSha256 = $env:OKSANA_UPDATE_WINDOWS_SIGNER_SHA256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,7 +35,19 @@ if ($LASTEXITCODE -ne 0) {
     throw 'flutter pub get failed.'
 }
 
-flutter build windows --release
+$buildDefines = @()
+if ($UpdateManifestUrl) {
+    $uri = [Uri] $UpdateManifestUrl
+    if ($uri.Scheme -ne 'https' -or -not $uri.IsAbsoluteUri -or $uri.UserInfo -or $uri.Fragment) {
+        throw 'Update manifest must be an absolute HTTPS URL without user info or fragment.'
+    }
+    if ($UpdateSignerSha256 -notmatch '^[a-fA-F0-9]{64}$') {
+        throw 'Windows update-enabled builds require a pinned SHA-256 Authenticode signer fingerprint.'
+    }
+    $buildDefines += "--dart-define=OKSANA_UPDATE_MANIFEST_URL=$UpdateManifestUrl"
+    $buildDefines += "--dart-define=OKSANA_UPDATE_WINDOWS_SIGNER_SHA256=$UpdateSignerSha256"
+}
+flutter build windows --release @buildDefines
 if ($LASTEXITCODE -ne 0) {
     throw 'Flutter Windows release build failed.'
 }
@@ -48,3 +63,24 @@ if (Test-Path $archivePath) {
 Compress-Archive -Path (Join-Path $bundleDirectory '*') -DestinationPath $archivePath
 
 Write-Host "Windows release bundle created: $archivePath"
+
+if ($Installer) {
+    $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+    if (-not $iscc) {
+        $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+    }
+    if (-not (Test-Path $iscc)) {
+        throw 'Inno Setup 6 (ISCC.exe) is required to build the installer. Install it from the official publisher.'
+    }
+    $versionLine = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+\s*$' } | Select-Object -First 1
+    if ($versionLine -notmatch '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)\s*$') {
+        throw 'pubspec.yaml requires a stable version with a numeric build number.'
+    }
+    $appVersion = $Matches[1]
+    $fullVersion = "$($Matches[1])+$($Matches[2])"
+    & $iscc "/DBundleDir=$bundleDirectory" "/DOutputDir=$releaseDirectory" "/DAppVersion=$appVersion" "/DFullVersion=$fullVersion" (Join-Path $PSScriptRoot 'windows-installer.iss')
+    if ($LASTEXITCODE -ne 0) { throw 'Inno Setup build failed.' }
+    $installerPath = Join-Path $releaseDirectory 'oksana-vpn-windows-x64-setup.exe'
+    if (-not (Test-Path $installerPath)) { throw 'Installer is missing.' }
+    Write-Host "Windows setup created (sign before distributing): $installerPath"
+}

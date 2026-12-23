@@ -2,9 +2,6 @@ name: Android debug build
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
 
 permissions:
   contents: read

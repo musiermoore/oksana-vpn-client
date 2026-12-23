@@ -100,6 +100,24 @@ android {
         versionName = flutter.versionName
     }
 
+    // Stable distribution signer is required for in-place APK updates. Keep
+    // private keystore material and passwords out of the repository.
+    val keyStorePath = System.getenv("OKSANA_ANDROID_KEYSTORE")
+    val keyStorePassword = System.getenv("OKSANA_ANDROID_KEYSTORE_PASSWORD")
+    val distributionAlias = System.getenv("OKSANA_ANDROID_KEY_ALIAS")
+    val distributionKeyPassword = System.getenv("OKSANA_ANDROID_KEY_PASSWORD")
+    val signingValues = listOf(keyStorePath, keyStorePassword, distributionAlias, distributionKeyPassword)
+    if (signingValues.any { !it.isNullOrBlank() }) {
+        check(signingValues.all { !it.isNullOrBlank() }) { "Incomplete Android distribution signing configuration" }
+        val distribution = signingConfigs.create("distribution") {
+            storeFile = file(checkNotNull(keyStorePath))
+            storePassword = keyStorePassword
+            keyAlias = distributionAlias
+            keyPassword = distributionKeyPassword
+        }
+        buildTypes.getByName("release").signingConfig = distribution
+    }
+
     sourceSets.getByName("main").assets.srcDir(xrayAssets.get().asFile)
 }
 
