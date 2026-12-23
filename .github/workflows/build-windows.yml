@@ -20,12 +20,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.47.9'
-          channel: stable
-          cache: true
+      - uses: ./.github/actions/setup-flutter
 
       - name: Build release bundle
         if: inputs.unsigned_installer != true
@@ -41,6 +36,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - uses: ./.github/actions/common-flutter-tests
+        if: inputs.unsigned_installer == true
       - name: Build manual unsigned bootstrap installer
         if: inputs.unsigned_installer == true
         shell: pwsh
@@ -49,9 +46,7 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
           }
-          flutter pub get
-          if ($LASTEXITCODE -ne 0) { throw 'Flutter dependency setup failed.' }
-          flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart test/windows_update_handoff_test.dart
+          flutter test --no-pub test/windows_update_handoff_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Targeted preview tests failed.' }
           ./scripts/build-windows.ps1 -Architecture x64 -Installer -UpdateManifestUrl '' -UpdateSignerSha256 ''
           $setup = (Resolve-Path 'build/release/oksana-vpn-windows-x64-setup.exe').Path

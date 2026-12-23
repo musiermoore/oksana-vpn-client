@@ -1,0 +1,17 @@
+name: Common Flutter update tests
+description: Run the platform-independent update and confirmation tests.
+runs:
+  using: composite
+  steps:
+    - if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        flutter pub get
+        flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        flutter pub get
+        if ($LASTEXITCODE -ne 0) { throw 'Flutter dependency setup failed.' }
+        flutter test --no-pub test/app_update_service_test.dart test/app_update_checker_test.dart
+        if ($LASTEXITCODE -ne 0) { throw 'Common Flutter tests failed.' }

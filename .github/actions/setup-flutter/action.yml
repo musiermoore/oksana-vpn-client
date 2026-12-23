@@ -1,0 +1,10 @@
+name: Set up project Flutter
+description: Use one pinned Flutter version and OS-specific Flutter and pub caches.
+runs:
+  using: composite
+  steps:
+    - uses: subosito/flutter-action@v2
+      with:
+        flutter-version: '3.47.9'
+        channel: stable
+        cache: true
