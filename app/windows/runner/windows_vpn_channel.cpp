@@ -1,4 +1,5 @@
 #include "windows_vpn_channel.h"
+#include "windows_app_catalog.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -170,6 +171,19 @@ void WindowsVpnChannel::HandleMethodCall(
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   if (call.method_name() == "getSystemBrightness") {
     result->Success(flutter::EncodableValue(ReadSystemBrightness()));
+    return;
+  }
+  if (call.method_name() == "listWindowsApplications") {
+    result->Success(flutter::EncodableValue(ListWindowsApplications()));
+    return;
+  }
+  if (call.method_name() == "windowsApplicationIcon") {
+    if (!call.arguments() || !std::holds_alternative<std::string>(*call.arguments())) {
+      result->Error("invalid_path", "Expected an executable path.");
+      return;
+    }
+    auto bytes = WindowsApplicationIcon(std::get<std::string>(*call.arguments()));
+    result->Success(bytes.empty() ? flutter::EncodableValue() : flutter::EncodableValue(std::move(bytes)));
     return;
   }
   if (call.method_name() != "request" || !call.arguments() ||

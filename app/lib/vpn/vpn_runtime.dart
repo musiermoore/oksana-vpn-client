@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'vpn_diagnostic.dart';
 
@@ -17,6 +18,7 @@ class VpnRuntimeSnapshot {
     this.userInitiated = false,
     this.diagnostic,
     this.localProxyPorts = const [],
+    this.quickConnectId,
   });
 
   final VpnRuntimePhase phase;
@@ -24,6 +26,9 @@ class VpnRuntimeSnapshot {
   final bool userInitiated;
   final VpnDiagnostic? diagnostic;
   final List<int> localProxyPorts;
+
+  /// Opaque, process-local identifier of an Android tile-prepared start.
+  final String? quickConnectId;
 }
 
 abstract interface class VpnRuntime {
@@ -62,6 +67,16 @@ class VpnApplication {
 
 abstract interface class VpnApplicationCatalog {
   Future<List<VpnApplication>> installedApplications();
+}
+
+abstract interface class AndroidApplicationCatalog
+    implements VpnApplicationCatalog {
+  Future<Uint8List?> applicationIcon(String packageId);
+}
+
+abstract interface class WindowsApplicationCatalog
+    implements VpnApplicationCatalog {
+  Future<Uint8List?> applicationIcon(String path);
 }
 
 class VpnRuntimeException implements Exception {

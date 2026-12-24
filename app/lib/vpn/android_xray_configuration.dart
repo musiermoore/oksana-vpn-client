@@ -59,10 +59,11 @@ class AndroidXrayConfiguration {
             rule.ports.isEmpty &&
             rule.networks.isEmpty &&
             rule.protocols.isEmpty);
-    final excludedApps = routing.excludedApps
+    final selectedApps = routing.perAppProxyApps
         .map((name) => name.trim())
         .where((name) => name.isNotEmpty)
         .toSet();
+    final perAppMode = tun ? routing.perAppProxyMode : PerAppProxyMode.off;
     final platformApps = usePlatformAppFilter
         ? appRules
             .expand((rule) =>
@@ -71,17 +72,36 @@ class AndroidXrayConfiguration {
             .where((name) => name.isNotEmpty)
             .toSet()
         : <String>{};
-    final allowApps =
+    final templateAllowsApps =
         usePlatformAppFilter && template.defaultAction == RoutingAction.direct;
-    if (allowApps) {
-      platformApps.removeAll(excludedApps);
-      if (platformApps.isEmpty) {
-        throw const VpnRuntimeException(
-          'Все приложения из списка VPN исключены. Измените список приложений.',
-        );
-      }
-    } else {
-      platformApps.addAll(excludedApps);
+    // Android permits one allowlist or one denylist. Preserve both filters.
+    final allowApps = templateAllowsApps || perAppMode == PerAppProxyMode.on;
+    switch (perAppMode) {
+      case PerAppProxyMode.off:
+        break;
+      case PerAppProxyMode.bypass:
+        if (templateAllowsApps) {
+          platformApps.removeAll(selectedApps);
+        } else {
+          platformApps.addAll(selectedApps);
+        }
+        break;
+      case PerAppProxyMode.on:
+        if (templateAllowsApps) {
+          platformApps.retainAll(selectedApps);
+        } else {
+          final templateExcluded = Set<String>.of(platformApps);
+          platformApps
+            ..clear()
+            ..addAll(selectedApps.difference(templateExcluded));
+        }
+        break;
+    }
+    // An empty Android allowlist would otherwise capture every app.
+    if (allowApps && platformApps.isEmpty) {
+      throw const VpnRuntimeException(
+        'Нет приложений для подключения через VPN. Проверьте списки приложений.',
+      );
     }
     final inbounds = <Map<String, dynamic>>[];
     final tags = sourceInbounds

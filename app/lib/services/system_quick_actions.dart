@@ -8,8 +8,8 @@ enum SystemQuickAction { connect, disconnect }
 
 typedef SystemQuickActionHandler = Future<void> Function(SystemQuickAction);
 
-/// The platform exposes controls only. All connection decisions still belong to
-/// the active VPN screen; no secrets or profiles travel over this channel.
+/// The platform exposes controls and permits explicit desktop quit only after
+/// the VPN screen reports a safe state. No secrets or profiles travel here.
 class SystemQuickActions {
   SystemQuickActions({
     MethodChannel channel = const MethodChannel('oksanavpn/quick_actions'),
@@ -20,11 +20,15 @@ class SystemQuickActions {
   SystemQuickActionHandler? _handler;
   VpnRuntimePhase? _phase;
   bool? _canConnect;
+  bool? _canQuit;
   bool _handling = false;
 
   Future<void> start({required SystemQuickActionHandler onAction}) async {
     _owner = this;
     _handler = onAction;
+    _phase = null;
+    _canConnect = null;
+    _canQuit = null;
     _channel.setMethodCallHandler(_handle);
     await _invoke('ready');
   }
@@ -32,16 +36,22 @@ class SystemQuickActions {
   Future<void> update({
     required VpnRuntimePhase phase,
     required bool canConnect,
+    bool canQuit = false,
   }) async {
+    final desktopQuitAllowed = phase == VpnRuntimePhase.disconnected && canQuit;
     if (!identical(_owner, this) ||
-        (_phase == phase && _canConnect == canConnect)) {
+        (_phase == phase &&
+            _canConnect == canConnect &&
+            _canQuit == desktopQuitAllowed)) {
       return;
     }
     _phase = phase;
     _canConnect = canConnect;
+    _canQuit = desktopQuitAllowed;
     await _invoke('update', <String, Object>{
       'phase': phase.name,
       'canConnect': canConnect,
+      'canQuit': desktopQuitAllowed,
     });
   }
 

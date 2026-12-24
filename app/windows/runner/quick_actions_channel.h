@@ -9,16 +9,25 @@
 #include <optional>
 #include <string>
 
-// Status tray toggles the currently selected profile through Flutter's own
-// connection controller. Closing the application still closes it normally.
+inline constexpr UINT kRunRequestedExit = WM_APP + 44;
+
+// Status tray controls the existing Flutter connection controller. A window
+// close hides it; explicit exit and updater handoff use a separate path.
 class QuickActionsChannel {
  public:
   QuickActionsChannel(flutter::FlutterEngine* engine, HWND window);
   ~QuickActionsChannel();
   std::optional<LRESULT> HandleMessage(UINT message, WPARAM wparam,
                                         LPARAM lparam);
+  bool HasIcon() const { return icon_added_; }
+  bool ConsumeExitRequest();
 
  private:
+  enum class ExitReason { kNone, kTray, kUpdate };
+
+  bool CanTrayQuit() const;
+  bool CanCloseForUpdate() const;
+  bool PostExitRequest(ExitReason reason);
   void AddIcon();
   void UpdateIcon();
   void ShowMenu();
@@ -30,7 +39,10 @@ class QuickActionsChannel {
   NOTIFYICONDATAW icon_{};
   bool icon_added_ = false;
   bool ready_ = false;
+  bool ever_ready_ = false;
   bool can_connect_ = false;
+  bool can_quit_ = false;
+  ExitReason exit_request_ = ExitReason::kNone;
   std::string phase_ = "disconnected";
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
 };

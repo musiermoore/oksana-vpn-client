@@ -12,6 +12,7 @@ import '../services/routing_geo_data_loader.dart';
 import '../services/xray_dns_configuration.dart';
 import '../services/xray_global_dns_configuration.dart';
 import '../services/xray_routing_configuration.dart';
+import '../services/windows_app_proxy_configuration.dart';
 import 'vpn_runtime.dart';
 import 'vpn_diagnostic.dart';
 
@@ -217,6 +218,8 @@ class WindowsTunRuntime implements VpnRuntime {
         }
       }
     }
+    final appProxy = routingSettings.windowsAppProxy;
+    final profileDefault = appProxy == null ? null : WindowsAppProxyConfiguration.profileDefault(configuration);
     if (routingSettings.enabled) {
       XrayRoutingConfiguration.apply(
         configuration,
@@ -230,6 +233,9 @@ class WindowsTunRuntime implements VpnRuntime {
       routingSettings: routingSettings,
       inboundTags: const ['oksana-tun'],
     );
+    if (appProxy != null) {
+      WindowsAppProxyConfiguration.apply(configuration, appProxy, preferredVpnTarget: profileDefault);
+    }
     return configuration;
   }
 

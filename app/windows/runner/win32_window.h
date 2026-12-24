@@ -12,6 +12,10 @@
 // rendering and input handling
 class Win32Window {
  public:
+  static constexpr wchar_t kWindowClassName[] =
+      L"OksanaVpn.Desktop.Window.4E351BED";
+  static void RestoreAndFocus(HWND window);
+  static void SaveWindowSize(HWND window);
   struct Point {
     unsigned int x;
     unsigned int y;
@@ -91,6 +95,7 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+  bool restore_maximized_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

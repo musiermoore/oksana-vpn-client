@@ -63,6 +63,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        // Removing the UI task detaches Flutter, not the started VPN service.
         QuickActionsBridge.unregister(this)
         deepLinkChannel?.setMethodCallHandler(null)
         vpnChannel?.setMethodCallHandler(null)
@@ -81,6 +82,16 @@ class MainActivity : FlutterActivity() {
             OksanaVpnService.onStateChanged = null
         }
         stateListener = null
+    }
+
+    override fun popSystemNavigator(): Boolean {
+        // Flutter calls this after its own navigation stack declines Back.
+        // Keep the root task in the background for a live or changing session;
+        // Android still controls task removal and the service survives that.
+        return when (OksanaVpnService.snapshot["state"]) {
+            "starting", "running", "stopping" -> moveTaskToBack(false)
+            else -> super.popSystemNavigator()
+        }
     }
 
     override fun onDestroy() {
@@ -161,6 +172,14 @@ class MainActivity : FlutterActivity() {
 
     private fun handleVpn(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "xrayVersion" -> {
+                fileWorker.execute {
+                    val version = runCatching {
+                        XrayBridge.invoke("xrayVersion").getString("version")
+                    }.getOrNull()
+                    handler.post { result.success(version) }
+                }
+            }
             "killSwitchStatus" -> result.success(OksanaVpnService.killSwitchStatus())
             "openVpnSettings" -> {
                 val opened = runCatching {
@@ -168,6 +187,24 @@ class MainActivity : FlutterActivity() {
                     true
                 }.getOrDefault(false)
                 result.success(opened)
+            }
+            "prepareQuickConnect" -> {
+                val request = readVpnRequest(call)
+                val expiresAt = call.argument<Number>("expiresAt")?.toLong()
+                if (request != null && expiresAt != null) {
+                    val quickConnectId = call.argument<String>("quickConnectId")
+                        ?.takeIf { it.length in 1..128 && it.all { c -> c.isLetterOrDigit() || c == '-' || c == '_' } }
+                    OksanaVpnService.prepareQuickConnect(this, request.copy(quickConnectId = quickConnectId), expiresAt)
+                    result.success(null)
+                } else {
+                    OksanaVpnService.invalidateQuickConnect()
+                    result.error("xray", null, null)
+                }
+            }
+            "invalidateQuickConnect" -> {
+                OksanaVpnService.invalidateQuickConnect()
+                QuickActionsTile.refresh(this)
+                result.success(null)
             }
             "start" -> requestVpn(call, result)
             "stop" -> {
@@ -180,6 +217,31 @@ class MainActivity : FlutterActivity() {
                 val url = call.argument<String>("url")
                 if (config == null || url == null) result.success(-1)
                 else XrayProbeService.probe(this, config, url) { result.success(it) }
+            }
+            "applicationIcon" -> {
+                val packageId = call.arguments as? String
+                if (packageId == null || packageId.length > 255 ||
+                    packageId != "android" && !Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+").matches(packageId)) {
+                    result.success(null)
+                    return
+                }
+                fileWorker.execute {
+                    val bytes = runCatching {
+                        val icon = packageManager.getApplicationIcon(packageId)
+                        val bitmap = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+                        try {
+                            icon.setBounds(0, 0, 64, 64)
+                            icon.draw(android.graphics.Canvas(bitmap))
+                            ByteArrayOutputStream().use { output ->
+                                if (bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output) &&
+                                    output.size() <= 65536) output.toByteArray() else null
+                            }
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }.getOrNull()
+                    handler.post { result.success(bytes) }
+                }
             }
             "installedApps" -> {
                 fileWorker.execute {
@@ -200,17 +262,10 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun requestVpn(call: MethodCall, result: MethodChannel.Result) {
-        if (pendingPermission != null) {
-            result.error("busy", null, null)
-            return
-        }
+    private fun readVpnRequest(call: MethodCall): VpnRequest? {
         val config = call.argument<String>("config")
-        if (config.isNullOrEmpty()) {
-            result.error("xray", null, null)
-            return
-        }
-        val request = VpnRequest(
+        if (config.isNullOrEmpty()) return null
+        return VpnRequest(
             config = config,
             profileName = call.argument<String>("profileName")?.take(100).orEmpty(),
             tun = call.argument<Boolean>("tun") == true,
@@ -221,6 +276,18 @@ class MainActivity : FlutterActivity() {
             geoIp = call.argument<ByteArray>("geoipData"),
             geoSite = call.argument<ByteArray>("geositeData"),
         )
+    }
+
+    private fun requestVpn(call: MethodCall, result: MethodChannel.Result) {
+        if (pendingPermission != null) {
+            result.error("busy", null, null)
+            return
+        }
+        val request = readVpnRequest(call)
+        if (request == null) {
+            result.error("xray", null, null)
+            return
+        }
         try {
             val permission = if (request.tun) VpnService.prepare(this) else null
             if (permission == null) {

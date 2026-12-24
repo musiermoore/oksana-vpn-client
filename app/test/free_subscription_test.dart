@@ -368,17 +368,31 @@ void main() {
     final disconnectedWidth = tester.getSize(title).width;
     await tester.pumpWidget(const SizedBox.shrink());
 
-    final runningRuntime = FakeRuntime(phase: VpnRuntimePhase.running);
+    final runningRuntime = ConnectedFakeRuntime();
     await openSubscriptions(tester, FakeSubscriptionApi(),
         FakeSubscriptionStore([]), runningRuntime,
         initialTab: 0, size: const Size(420, 900));
+    await tester.tap(find.byIcon(Icons.power_settings_new_rounded));
+    await tester.pumpAndSettle();
     expect(title, findsOneWidget);
     expect(tester.getSize(title).width, disconnectedWidth);
     expect(tester.widget<Semantics>(title).properties.value, 'Подключён');
     expect(tester.widget<Semantics>(title).properties.selected, isTrue);
     expect(find.text('Подключён'), findsNothing);
     expect(find.text('Подключен'), findsWidgets);
-    expect(runningRuntime.connectCalls, 0);
+    expect(runningRuntime.connectCalls, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    // A native connection restored independently of its UI must not claim
+    // that the selected profile is the actual running connection.
+    final restored = FakeRuntime(phase: VpnRuntimePhase.running);
+    await openSubscriptions(tester, FakeSubscriptionApi(),
+        FakeSubscriptionStore([]), restored,
+        initialTab: 0, size: const Size(420, 900));
+    expect(find.text('Фоновое подключение'), findsOneWidget);
+    expect(title, findsOneWidget);
+    expect(tester.widget<Semantics>(title).properties.value, isNot('Подключен'));
+    expect(restored.connectCalls, 0);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   test('diagnostics accept only known codes and never retain raw credentials',

@@ -4,6 +4,8 @@ One source repository, one `app/pubspec.yaml` semantic version, one release buil
 
 ## Build and publish
 
+Version-specific human-readable notes for 0.2.2 are in [Android](releases/0.2.2-android.md), [Windows](releases/0.2.2-windows.md) and [macOS](releases/0.2.2-macos.md); preserve signing and manual-distribution caveats when using them in the GitHub release description. Before publishing, verify a build-only Android and Windows run from the exact reviewed main commit. Local debug/portable artifacts are not production update assets.
+
 In the GitHub Actions **Build and release Oksana VPN** workflow, choose `platform=android` or `platform=windows`. With `publish=false` (default), only the chosen platform is built and its verified artifact is uploaded to Actions. No release, tag or update feed is changed. Each workflow runs the common updater tests, then its chosen native builder/verifier; the other builder skips entirely.
 
 After an authorized version bump and commit/push to `main`, choose one publication route:

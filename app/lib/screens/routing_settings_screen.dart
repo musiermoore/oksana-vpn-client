@@ -50,7 +50,9 @@ class _RoutingSettingsScreenState extends State<RoutingSettingsScreen> {
         enabled: _enabled,
         templates: List.unmodifiable(_templates),
         activeTemplateId: _activeTemplateId,
-        excludedApps: widget.settings.excludedApps,
+        perAppProxyMode: widget.settings.perAppProxyMode,
+        perAppProxyApps: widget.settings.perAppProxyApps,
+        windowsAppProxy: widget.settings.windowsAppProxy,
       );
 
   bool get _hasChanges => _currentSettings.encode() != _initialSettings;
@@ -421,8 +423,9 @@ class _RoutingSettingsScreenState extends State<RoutingSettingsScreen> {
       builder: (context) => AlertDialog(
         title: const Text('Не сохранены изменения'),
         content: const Text('Выйти без сохранения изменений маршрутизации?'),
+        actionsOverflowButtonSpacing: 8,
         actions: [
-          TextButton(
+          FilledButton(
               onPressed: () => Navigator.pop(context, false),
               child: const Text('Остаться')),
           FilledButton(

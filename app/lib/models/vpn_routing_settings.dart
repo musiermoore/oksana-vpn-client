@@ -5,6 +5,9 @@ enum VpnRoutingMode {
   vpnOnlyListed,
 }
 
+/// Android system per-app VPN filter, independent from routing templates.
+enum PerAppProxyMode { off, on, bypass }
+
 enum RoutingAction {
   direct,
   proxy,
@@ -464,6 +467,58 @@ class RoutingTemplate {
   }
 }
 
+/// Windows TUN process selection. A null policy preserves routing of an
+/// existing configuration until the user explicitly saves a mode.
+class WindowsAppProxySettings {
+  const WindowsAppProxySettings({
+    this.mode = PerAppProxyMode.off,
+    this.paths = const [],
+  });
+
+  final PerAppProxyMode mode;
+  final List<String> paths;
+
+  // Xray's absolute path comparison is case-sensitive. Preserve the spelling
+  // returned by Windows rather than lowercasing the routing target.
+  static String? normalizePath(String value) {
+    final path = value.trim().replaceAll('\\', '/');
+    if (path.length > 32767 ||
+        !RegExp(r'^[A-Za-z]:/[^<>:"|?*\x00-\x1f]+\.exe$',
+                caseSensitive: false)
+            .hasMatch(path) ||
+        path.split('/').any((part) => part == '..' || part == '.')) {
+      return null;
+    }
+    return path;
+  }
+
+  static List<String> normalizedPaths(Iterable<String> values) {
+    final paths = <String, String>{};
+    for (final value in values) {
+      final path = normalizePath(value);
+      if (path != null && paths.length < 1024) {
+        paths.putIfAbsent(path.toLowerCase(), () => path);
+      }
+    }
+    return List.unmodifiable(paths.values);
+  }
+
+  Map<String, Object?> toJson() => {
+        'mode': mode.name,
+        'paths': normalizedPaths(paths),
+      };
+
+  static WindowsAppProxySettings? fromJson(Object? value) {
+    if (value is! Map) return null;
+    final mode = _enumValue(PerAppProxyMode.values, value['mode']);
+    if (mode == null) return null;
+    return WindowsAppProxySettings(
+      mode: mode,
+      paths: normalizedPaths(_stringList(value['paths'])),
+    );
+  }
+}
+
 class VpnRoutingSettings {
   const VpnRoutingSettings({
     this.enabled = false,
@@ -471,16 +526,34 @@ class VpnRoutingSettings {
     List<VpnRoutingRule> rules = const [],
     this.templates = const [],
     this.activeTemplateId,
-    this.excludedApps = const [],
-  })  : _legacyMode = mode,
+    List<String> excludedApps = const [],
+    PerAppProxyMode? perAppProxyMode,
+    List<String>? perAppProxyApps,
+    this.windowsAppProxy,
+  })  : _perAppProxyMode = perAppProxyMode,
+        perAppProxyApps = perAppProxyApps ?? excludedApps,
+        _legacyMode = mode,
         _legacyRules = rules;
 
   final bool enabled;
+  final WindowsAppProxySettings? windowsAppProxy;
   final List<RoutingTemplate> templates;
   final String? activeTemplateId;
 
-  /// Android packages excluded from the VPN independently of routing templates.
-  final List<String> excludedApps;
+  final PerAppProxyMode? _perAppProxyMode;
+
+  /// Keep the selection when the per-app filter is disabled.
+  final List<String> perAppProxyApps;
+
+  /// Legacy exclusions migrate to bypass mode.
+  PerAppProxyMode get perAppProxyMode =>
+      _perAppProxyMode ??
+      (perAppProxyApps.isEmpty ? PerAppProxyMode.off : PerAppProxyMode.bypass);
+
+  /// Backward compatibility with exclusion-only settings.
+  List<String> get excludedApps => perAppProxyMode == PerAppProxyMode.bypass
+      ? perAppProxyApps
+      : const [];
   final VpnRoutingMode _legacyMode;
   final List<VpnRoutingRule> _legacyRules;
 
@@ -526,6 +599,9 @@ class VpnRoutingSettings {
         'enabled': enabled,
         'activeTemplateId': activeTemplateId,
         'templates': templates.map((template) => template.toJson()).toList(),
+        'perAppProxyMode': perAppProxyMode.name,
+        'perAppProxyApps': perAppProxyApps,
+        if (windowsAppProxy != null) 'windowsAppProxy': windowsAppProxy!.toJson(),
         if (excludedApps.isNotEmpty) 'excludedApps': excludedApps,
       };
 
@@ -537,6 +613,16 @@ class VpnRoutingSettings {
       if (decoded is! Map) return const VpnRoutingSettings();
       final enabled = decoded['enabled'] == true;
       final excludedApps = _stringList(decoded['excludedApps']);
+      final perAppProxyMode =
+          _enumValue(PerAppProxyMode.values, decoded['perAppProxyMode']) ??
+              (decoded.containsKey('perAppProxyMode') ||
+                      decoded['perAppProxyApps'] is List
+                  ? PerAppProxyMode.off
+                  : null);
+      final perAppProxyApps = decoded['perAppProxyApps'] is List
+          ? _stringList(decoded['perAppProxyApps'])
+          : excludedApps;
+      final windowsAppProxy = WindowsAppProxySettings.fromJson(decoded['windowsAppProxy']);
       final rawTemplates = decoded['templates'];
       if (rawTemplates is List) {
         final templates = rawTemplates
@@ -548,7 +634,9 @@ class VpnRoutingSettings {
           enabled: enabled,
           templates: templates,
           activeTemplateId: activeId is String ? activeId : null,
-          excludedApps: excludedApps,
+          perAppProxyMode: perAppProxyMode,
+          perAppProxyApps: perAppProxyApps,
+          windowsAppProxy: windowsAppProxy,
         );
       }
 
@@ -566,7 +654,9 @@ class VpnRoutingSettings {
           enabled: enabled,
           mode: mode,
           rules: rules,
-          excludedApps: excludedApps);
+          perAppProxyMode: perAppProxyMode,
+          perAppProxyApps: perAppProxyApps,
+          windowsAppProxy: windowsAppProxy);
     } on FormatException {
       return const VpnRoutingSettings();
     }

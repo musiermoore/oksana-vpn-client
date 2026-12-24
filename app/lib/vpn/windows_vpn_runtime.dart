@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/services.dart';
 
 import '../models/local_socks_auth_settings.dart';
 import '../models/subscription_profile.dart';
@@ -9,7 +10,11 @@ import 'windows_proxy_runtime.dart';
 import 'windows_tun_runtime.dart';
 
 class WindowsVpnRuntime
-    implements VpnRuntime, VpnConnectivityProbe, VpnPlatformFeatures {
+    implements
+        VpnRuntime,
+        VpnConnectivityProbe,
+        VpnPlatformFeatures,
+        WindowsApplicationCatalog {
   final WindowsProxyRuntime _proxy = WindowsProxyRuntime();
   final WindowsTunRuntime _tunnel = WindowsTunRuntime();
   final StreamController<VpnRuntimeSnapshot> _changes =
@@ -49,6 +54,24 @@ class WindowsVpnRuntime
 
   @override
   bool get supportsAppExclusions => false;
+
+  static const _catalog = MethodChannel('oksanavpn/vpn_runtime');
+
+  @override
+  Future<List<VpnApplication>> installedApplications() async {
+    final entries =
+        await _catalog.invokeListMethod<Object?>('listWindowsApplications');
+    return (entries ?? const [])
+        .whereType<Map>()
+        .where((entry) => entry['id'] is String && entry['name'] is String)
+        .map((entry) => VpnApplication(
+            id: entry['id'] as String, name: entry['name'] as String))
+        .toList(growable: false);
+  }
+
+  @override
+  Future<Uint8List?> applicationIcon(String path) async =>
+      _catalog.invokeMethod<Uint8List>('windowsApplicationIcon', path);
 
   @override
   Future<int> probeConnectivity(

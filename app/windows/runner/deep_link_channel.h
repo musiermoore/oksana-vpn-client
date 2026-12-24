@@ -7,11 +7,14 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Registers the current executable as the current user's oksanavpn URL
 // handler. This is per-user and does not require administrator privileges.
 bool RegisterOksanaVpnProtocol();
+inline constexpr size_t kMaxOksanaAuthDeepLinkBytes = 1024;
+bool IsOksanaAuthDeepLink(std::string_view value);
 
 class WindowsDeepLinkChannel {
  public:
@@ -19,6 +22,9 @@ class WindowsDeepLinkChannel {
                          const std::vector<std::string>& command_line_arguments,
                          bool protocol_registered);
   ~WindowsDeepLinkChannel();
+
+  // Shared by initial arguments and validated single-instance IPC.
+  void EnqueueAuthDeepLink(std::string_view link);
 
   WindowsDeepLinkChannel(const WindowsDeepLinkChannel&) = delete;
   WindowsDeepLinkChannel& operator=(const WindowsDeepLinkChannel&) = delete;

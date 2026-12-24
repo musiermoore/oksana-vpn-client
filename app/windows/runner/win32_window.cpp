@@ -1,5 +1,6 @@
 #include "win32_window.h"
 
+#include <algorithm>
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
@@ -16,9 +17,42 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
-constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 constexpr int kMinimumContentWidth = 371;
 constexpr int kMinimumContentHeight = 660;
+constexpr wchar_t kWindowSettingsKey[] = L"Software\\Oksana VPN\\Window";
+constexpr wchar_t kWindowSettingsValue[] = L"Size96DpiV1";
+constexpr DWORD kMaximumLogicalDimension = 32768;
+
+struct SavedSize {
+  DWORD width;
+  DWORD height;
+  DWORD maximized;
+};
+
+bool ReadWindowSize(SavedSize* saved) {
+  DWORD size = static_cast<DWORD>(sizeof(*saved));
+  return RegGetValueW(HKEY_CURRENT_USER, kWindowSettingsKey,
+                      kWindowSettingsValue, RRF_RT_REG_BINARY, nullptr, saved,
+                      &size) == ERROR_SUCCESS &&
+         size == sizeof(*saved) && saved->width >= kMinimumContentWidth &&
+         saved->height >= kMinimumContentHeight &&
+         saved->width <= kMaximumLogicalDimension &&
+         saved->height <= kMaximumLogicalDimension && saved->maximized <= 1;
+}
+
+RECT MinimumWindowRect(HWND window, UINT dpi) {
+  RECT rect{0, 0, kMinimumContentWidth, kMinimumContentHeight};
+  const auto style = window
+      ? static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE))
+      : static_cast<DWORD>(WS_OVERLAPPEDWINDOW);
+  const auto extended_style = window
+      ? static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE))
+      : 0;
+  rect.right = MulDiv(rect.right, static_cast<int>(dpi), 96);
+  rect.bottom = MulDiv(rect.bottom, static_cast<int>(dpi), 96);
+  AdjustWindowRectExForDpi(&rect, style, FALSE, extended_style, dpi);
+  return rect;
+}
 
 /// Registry key for app theme preference.
 ///
@@ -92,7 +126,7 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
   if (!class_registered_) {
     WNDCLASS window_class{};
     window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    window_class.lpszClassName = kWindowClassName;
+    window_class.lpszClassName = Win32Window::kWindowClassName;
     window_class.style = CS_HREDRAW | CS_VREDRAW;
     window_class.cbClsExtra = 0;
     window_class.cbWndExtra = 0;
@@ -105,11 +139,11 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     RegisterClass(&window_class);
     class_registered_ = true;
   }
-  return kWindowClassName;
+  return Win32Window::kWindowClassName;
 }
 
 void WindowClassRegistrar::UnregisterWindowClass() {
-  UnregisterClass(kWindowClassName, nullptr);
+  UnregisterClass(Win32Window::kWindowClassName, nullptr);
   class_registered_ = false;
 }
 
@@ -133,14 +167,36 @@ bool Win32Window::Create(const std::wstring& title,
   const POINT target_point = {static_cast<LONG>(origin.x),
                               static_cast<LONG>(origin.y)};
   HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
-  UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  double scale_factor = dpi / 96.0;
+  const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+  const double scale_factor = dpi / 96.0;
+  SavedSize saved{};
+  const bool has_saved_size = ReadWindowSize(&saved);
+  restore_maximized_ = has_saved_size && saved.maximized != 0;
+  const RECT minimum = MinimumWindowRect(nullptr, dpi);
+  int width = std::max(
+      Scale(static_cast<int>(has_saved_size ? saved.width : size.width),
+            scale_factor), static_cast<int>(minimum.right - minimum.left));
+  int height = std::max(
+      Scale(static_cast<int>(has_saved_size ? saved.height : size.height),
+            scale_factor), static_cast<int>(minimum.bottom - minimum.top));
+  int x = Scale(static_cast<int>(origin.x), scale_factor);
+  int y = Scale(static_cast<int>(origin.y), scale_factor);
+  MONITORINFO info{};
+  info.cbSize = static_cast<DWORD>(sizeof(info));
+  if (GetMonitorInfoW(monitor, &info)) {
+    // Store only size, never desktop coordinates. Clamp the restored window
+    // to the current monitor work area, including after monitor/DPI changes.
+    const auto work_width = static_cast<int>(info.rcWork.right - info.rcWork.left);
+    const auto work_height = static_cast<int>(info.rcWork.bottom - info.rcWork.top);
+    width = std::min(width, work_width);
+    height = std::min(height, work_height);
+    x = info.rcWork.left + std::min(x, work_width - width);
+    y = info.rcWork.top + std::min(y, work_height - height);
+  }
 
-  HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
-      nullptr, nullptr, GetModuleHandle(nullptr), this);
+  HWND window = CreateWindowW(window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+                              x, y, width, height, nullptr, nullptr,
+                              GetModuleHandleW(nullptr), this);
 
   if (!window) {
     return false;
@@ -152,7 +208,58 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  const int command = restore_maximized_ ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+  restore_maximized_ = false;
+  return ShowWindow(window_handle_, command);
+}
+
+void Win32Window::RestoreAndFocus(HWND window) {
+  if (IsIconic(window)) {
+    ShowWindow(window, SW_RESTORE);
+  } else if (!IsWindowVisible(window)) {
+    ShowWindow(window, SW_SHOW);
+  }
+  if (!SetForegroundWindow(window)) {
+    FLASHWINFO flash{};
+    flash.cbSize = static_cast<UINT>(sizeof(flash));
+    flash.hwnd = window;
+    flash.dwFlags = FLASHW_TRAY;
+    flash.uCount = 3;
+    FlashWindowEx(&flash);
+  }
+}
+
+void Win32Window::SaveWindowSize(HWND window) {
+  WINDOWPLACEMENT placement{};
+  placement.length = static_cast<UINT>(sizeof(placement));
+  const UINT dpi = GetDpiForWindow(window);
+  if (dpi == 0 || !GetWindowPlacement(window, &placement)) return;
+
+  // rcNormalPosition supplies the non-maximized/non-minimized dimensions.
+  const auto& rect = placement.rcNormalPosition;
+  const int normal_width = MulDiv(rect.right - rect.left, 96, dpi);
+  const int normal_height = MulDiv(rect.bottom - rect.top, 96, dpi);
+  if (normal_width < kMinimumContentWidth ||
+      normal_height < kMinimumContentHeight ||
+      normal_width > static_cast<int>(kMaximumLogicalDimension) ||
+      normal_height > static_cast<int>(kMaximumLogicalDimension)) {
+    return;
+  }
+  const bool maximized = IsZoomed(window) ||
+      (IsIconic(window) && (placement.flags & WPF_RESTORETOMAXIMIZED));
+  const SavedSize saved{static_cast<DWORD>(normal_width),
+                        static_cast<DWORD>(normal_height),
+                        maximized ? 1UL : 0UL};
+  HKEY key = nullptr;
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, kWindowSettingsKey, 0, nullptr,
+                      REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, nullptr, &key,
+                      nullptr) != ERROR_SUCCESS) {
+    return;
+  }
+  RegSetValueExW(key, kWindowSettingsValue, 0, REG_BINARY,
+                 reinterpret_cast<const BYTE*>(&saved),
+                 static_cast<DWORD>(sizeof(saved)));
+  RegCloseKey(key);
 }
 
 // static
@@ -183,24 +290,10 @@ Win32Window::MessageHandler(HWND hwnd,
   switch (message) {
     case WM_GETMINMAXINFO: {
       auto min_max_info = reinterpret_cast<MINMAXINFO*>(lparam);
-      RECT minimum_window_rect = {
-          0, 0, kMinimumContentWidth, kMinimumContentHeight};
-      const auto style = static_cast<DWORD>(GetWindowLongPtr(hwnd, GWL_STYLE));
-      const auto extended_style =
-          static_cast<DWORD>(GetWindowLongPtr(hwnd, GWL_EXSTYLE));
-      if (AdjustWindowRectEx(&minimum_window_rect, style, FALSE,
-                             extended_style)) {
-        const HMONITOR monitor =
-            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        const double scale_factor =
-            FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
-        min_max_info->ptMinTrackSize.x =
-            Scale(minimum_window_rect.right - minimum_window_rect.left,
-                  scale_factor);
-        min_max_info->ptMinTrackSize.y =
-            Scale(minimum_window_rect.bottom - minimum_window_rect.top,
-                  scale_factor);
-      }
+      const UINT dpi = GetDpiForWindow(hwnd);
+      const RECT rect = MinimumWindowRect(hwnd, dpi == 0 ? 96 : dpi);
+      min_max_info->ptMinTrackSize.x = rect.right - rect.left;
+      min_max_info->ptMinTrackSize.y = rect.bottom - rect.top;
       return 0;
     }
 

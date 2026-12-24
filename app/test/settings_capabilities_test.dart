@@ -37,7 +37,7 @@ void main() {
     ));
     expect(find.text('Proxy'), findsNothing);
     expect(find.text('Локальный SOCKS5'), findsNothing);
-    final exclusions = find.text('Исключаем приложения');
+    final exclusions = find.text('Прокси по приложениям');
     final apps = find.text('Роутинг приложения');
     final config = find.text('Роутинг конфига');
     expect(exclusions, findsOneWidget);
@@ -52,8 +52,10 @@ void main() {
         vpnMode: VpnMode.tun,
         currentVpnMode: () => VpnMode.tun,
         onVpnModeChanged: (_) async {},
+        key: const ValueKey('desktop-application-routing'),
         runtime:
-            _FeatureRuntime(appRouting: false, exclusions: false, proxy: false),
+            _FeatureRuntime(appRouting: true, exclusions: false, proxy: true),
+        coreVersionReader: (_) async => '26.11.9',
         themeMode: ThemeMode.system,
         onThemeModeChanged: (_) {},
         supportsTun: true,
@@ -68,9 +70,47 @@ void main() {
         onLocalSocksAuthSettingsChanged: (_) async {},
       ),
     ));
-    expect(find.text('Исключаем приложения'), findsNothing);
+    expect(find.text('Роутинг приложения'), findsNothing);
+    expect(find.text('Прокси по приложениям'), findsOneWidget);
+    await tester.tap(find.text('Прокси по приложениям'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, 'Прокси по приложениям'), findsOneWidget);
+    expect(find.text('ВЫКЛ'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(MaterialApp(
+      home: SettingsScreen(
+        vpnMode: VpnMode.tun,
+        currentVpnMode: () => VpnMode.tun,
+        onVpnModeChanged: (_) async {},
+        key: const ValueKey('without-application-routing'),
+        runtime:
+            _FeatureRuntime(appRouting: false, exclusions: false, proxy: false),
+        coreVersionReader: (_) async => '26.11.9',
+        themeMode: ThemeMode.system,
+        onThemeModeChanged: (_) {},
+        supportsTun: true,
+        routingSettings: const VpnRoutingSettings(),
+        currentRoutingSettings: () => const VpnRoutingSettings(),
+        onRoutingSettingsChanged: (_) async {},
+        globalDnsSettings: const GlobalDnsSettings(),
+        currentGlobalDnsSettings: () => const GlobalDnsSettings(),
+        onGlobalDnsSettingsChanged: (_) async {},
+        localSocksAuthSettings: const LocalSocksAuthSettings(),
+        currentLocalSocksAuthSettings: () => const LocalSocksAuthSettings(),
+        onLocalSocksAuthSettingsChanged: (_) async {},
+      ),
+    ));
+    expect(find.text('Прокси по приложениям'), findsNothing);
     expect(find.text('Роутинг приложения'), findsNothing);
     expect(find.text('Роутинг конфига'), findsOneWidget);
+    final version = find.text('Версия ядра Xray');
+    await tester.scrollUntilVisible(version, 250,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(version, findsOneWidget);
+    expect(find.text('26.11.9'), findsOneWidget);
   });
 }
 

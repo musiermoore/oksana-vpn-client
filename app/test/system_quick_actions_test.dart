@@ -49,7 +49,37 @@ void main() {
     await controls.update(
         phase: VpnRuntimePhase.disconnected, canConnect: true);
     expect(sent.map((call) => call.method), ['ready', 'update', 'update']);
-    expect(sent.last.arguments, {'phase': 'disconnected', 'canConnect': true});
+    expect(sent.last.arguments, {
+      'phase': 'disconnected',
+      'canConnect': true,
+      'canQuit': false,
+    });
+  });
+
+  test('quit is explicit and re-published when its guard changes', () async {
+    await controls.update(
+        phase: VpnRuntimePhase.disconnected, canConnect: false);
+    await controls.update(
+      phase: VpnRuntimePhase.disconnected,
+      canConnect: false,
+      canQuit: true,
+    );
+    await controls.update(
+      phase: VpnRuntimePhase.disconnected,
+      canConnect: false,
+      canQuit: true,
+    );
+    await controls.update(
+      phase: VpnRuntimePhase.running,
+      canConnect: false,
+      canQuit: true,
+    );
+    expect(
+      sent
+          .where((call) => call.method == 'update')
+          .map((call) => (call.arguments as Map<dynamic, dynamic>)['canQuit']),
+      [false, true, false],
+    );
   });
 
   test('guards connect and disconnect against stale states and invalid actions',

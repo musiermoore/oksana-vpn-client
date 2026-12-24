@@ -22,14 +22,6 @@ constexpr wchar_t kTelegramLoginUrl[] =
     L"https://oksana1984.ru/login?desktop=1";
 constexpr size_t kMaxTemplateSize = 10 * 1024 * 1024;
 
-bool IsAuthDeepLink(const std::string& value) {
-  constexpr char kAuthPrefix[] = "oksanavpn://auth/";
-  if (value.size() > 1024 || value.rfind(kAuthPrefix, 0) != 0) {
-    return false;
-  }
-  return value.find_first_of(" \t\r\n") == std::string::npos;
-}
-
 std::wstring Utf8ToWide(const std::string& value) {
   if (value.empty() || value.size() > 4096) {
     return {};
@@ -148,6 +140,19 @@ bool ReadTemplateFile(std::string* contents, std::string* error_code) {
 
 }  // namespace
 
+bool IsOksanaAuthDeepLink(std::string_view value) {
+  constexpr std::string_view kAuthPrefix = "oksanavpn://auth/";
+  if (value.size() <= kAuthPrefix.size() ||
+      value.size() > kMaxOksanaAuthDeepLinkBytes ||
+      value.substr(0, kAuthPrefix.size()) != kAuthPrefix) {
+    return false;
+  }
+  for (const unsigned char byte : value) {
+    if (byte <= ' ' || byte > '~') return false;
+  }
+  return true;
+}
+
 bool RegisterOksanaVpnProtocol() {
   std::array<wchar_t, 32768> executable_path{};
   const DWORD path_length = GetModuleFileNameW(
@@ -198,9 +203,7 @@ WindowsDeepLinkChannel::WindowsDeepLinkChannel(
           &flutter::StandardMethodCodec::GetInstance())),
       protocol_registered_(protocol_registered) {
   for (const auto& argument : command_line_arguments) {
-    if (IsAuthDeepLink(argument)) {
-      pending_deep_links_.push_back(argument);
-    }
+    EnqueueAuthDeepLink(argument);
   }
 
   channel_->SetMethodCallHandler(
@@ -274,6 +277,16 @@ void WindowsDeepLinkChannel::HandleMethodCall(
     result->Success(flutter::EncodableValue(OpenUrl(url)));
     return;
   }
+}
+
+void WindowsDeepLinkChannel::EnqueueAuthDeepLink(std::string_view link) {
+  if (!IsOksanaAuthDeepLink(link)) return;
+  constexpr size_t kMaxPendingLinks = 8;
+  if (pending_deep_links_.size() == kMaxPendingLinks) {
+    pending_deep_links_.erase(pending_deep_links_.begin());
+  }
+  pending_deep_links_.emplace_back(link);
+  DeliverPendingDeepLinks();
 }
 
 void WindowsDeepLinkChannel::DeliverPendingDeepLinks() {

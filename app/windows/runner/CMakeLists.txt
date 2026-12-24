@@ -10,8 +10,10 @@ add_executable(${BINARY_NAME} WIN32
   "deep_link_channel.cpp"
   "quick_actions_channel.cpp"
   "windows_vpn_channel.cpp"
+  "windows_app_catalog.cpp"
   "flutter_window.cpp"
   "main.cpp"
+  "single_instance.cpp"
   "utils.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
@@ -42,6 +44,9 @@ target_link_libraries(${BINARY_NAME} PRIVATE
   "dwmapi.lib"
   "shell32.lib"
   "winhttp.lib"
+  "windowscodecs.lib"
+  "ole32.lib"
+  "uuid.lib"
 )
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
@@ -66,3 +71,22 @@ set_target_properties(oksana_vpn_privileged_helper PROPERTIES
   OUTPUT_NAME "oksana_vpn_privileged_helper"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/runner"
 )
+
+# Optional isolated catalog test; excluded from application builds/install.
+add_executable(oksana_catalog_fixture EXCLUDE_FROM_ALL
+  "tests/windows_app_catalog_fixture.cpp"
+  "windows_app_catalog.cpp"
+)
+apply_standard_settings(oksana_catalog_fixture)
+target_compile_definitions(oksana_catalog_fixture PRIVATE "NOMINMAX")
+target_include_directories(oksana_catalog_fixture PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${FLUTTER_MANAGED_DIR}/ephemeral/cpp_client_wrapper/include"
+)
+target_link_libraries(oksana_catalog_fixture PRIVATE
+  shell32.lib user32.lib ole32.lib windowscodecs.lib uuid.lib
+)
+set_target_properties(oksana_catalog_fixture PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+)
+add_dependencies(oksana_catalog_fixture flutter_assemble)

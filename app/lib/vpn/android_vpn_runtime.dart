@@ -16,7 +16,7 @@ class AndroidVpnRuntime
         VpnRuntime,
         VpnConnectivityProbe,
         VpnPlatformFeatures,
-        VpnApplicationCatalog {
+        AndroidApplicationCatalog {
   AndroidVpnRuntime() {
     _subscription = _events.listen(_acceptState, onError: (Object error) {
       _update(VpnRuntimeSnapshot(
@@ -38,6 +38,7 @@ class AndroidVpnRuntime
   bool _disposed = false;
   bool _preparing = false;
   int _operation = 0;
+  int _quickPreparation = 0;
 
   @override
   VpnRuntimeSnapshot get snapshot => _snapshot;
@@ -55,6 +56,23 @@ class AndroidVpnRuntime
   bool get supportsAppExclusions => true;
 
   @override
+  Future<Uint8List?> applicationIcon(String packageId) async {
+    if (packageId.length > 255 ||
+        packageId != 'android' &&
+            !RegExp(r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$')
+                .hasMatch(packageId)) {
+      return null;
+    }
+    try {
+      final icon =
+          await _channel.invokeMethod<Uint8List>('applicationIcon', packageId);
+      return icon != null && icon.length <= 64 * 1024 ? icon : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
   Future<List<VpnApplication>> installedApplications() async {
     final result = await _channel.invokeListMethod<Object?>('installedApps');
     return (result ?? const [])
@@ -63,6 +81,65 @@ class AndroidVpnRuntime
         .map((entry) => VpnApplication(
             id: entry['id'] as String, name: entry['name'] as String))
         .toList(growable: false);
+  }
+
+  /// Prepare one selected profile for an explicit Android Quick Settings tap.
+  /// Native holds only a bounded memory copy and never uses it for auto-start.
+  Future<void> prepareQuickConnect(
+    SubscriptionProfile profile,
+    VpnMode mode, {
+    VpnRoutingSettings routingSettings = const VpnRoutingSettings(),
+    GlobalDnsSettings globalDnsSettings = const GlobalDnsSettings(),
+    LocalSocksAuthSettings localSocksAuthSettings =
+        const LocalSocksAuthSettings(),
+    DateTime? expiresAt,
+    String? quickConnectId,
+  }) async {
+    if (_disposed) return;
+    final generation = ++_quickPreparation;
+    try {
+      await _channel.invokeMethod<void>('invalidateQuickConnect');
+      if (_disposed || generation != _quickPreparation) return;
+      final expiry = expiresAt ?? DateTime.now().add(const Duration(hours: 12));
+      if (!expiry.isAfter(DateTime.now())) return;
+      final request = AndroidXrayConfiguration.prepare(
+        profile,
+        mode,
+        routingSettings,
+        globalDnsSettings,
+        localSocksAuthSettings,
+      );
+      request['profileName'] = profile.name;
+      request['expiresAt'] = expiry.millisecondsSinceEpoch;
+      if (quickConnectId != null) request['quickConnectId'] = quickConnectId;
+      if (routingSettings.enabled) {
+        final data =
+            await RoutingGeoDataLoader.download(routingSettings.activeTemplate);
+        for (final entry in data.entries) {
+          request[entry.key] = entry.value is Uint8List
+              ? entry.value
+              : Uint8List.fromList(entry.value);
+        }
+      }
+      if (_disposed ||
+          generation != _quickPreparation ||
+          !expiry.isAfter(DateTime.now())) return;
+      await _channel.invokeMethod<void>('prepareQuickConnect', request);
+    } catch (_) {
+      // Preparation is auxiliary; an unavailable profile falls back to UI.
+    }
+  }
+
+  /// Invalidation wins over any asynchronous geodata preparation.
+  Future<void> invalidateQuickConnect() async {
+    ++_quickPreparation;
+    try {
+      await _channel.invokeMethod<void>('invalidateQuickConnect');
+    } on PlatformException {
+      // Native state may already be gone.
+    } on MissingPluginException {
+      // No native channel in host-only tests.
+    }
   }
 
   @override
@@ -176,6 +253,11 @@ class AndroidVpnRuntime
     final ports = value['ports'];
     _update(VpnRuntimeSnapshot(
       phase: phase,
+      quickConnectId: (phase == VpnRuntimePhase.starting ||
+                  phase == VpnRuntimePhase.running) &&
+              value['quickConnectId'] is String
+          ? value['quickConnectId'] as String
+          : null,
       userInitiated: value['userInitiated'] == true,
       localProxyPorts:
           ports is List ? ports.whereType<int>().toList() : const [],

@@ -9,10 +9,12 @@ import '../models/connection_policy.dart';
 import '../models/profile_ping_target.dart';
 import '../models/vpn_routing_settings.dart';
 import '../vpn/vpn_runtime.dart';
+import '../services/xray_core_version_service.dart';
 import '../widgets/settings_action_card.dart';
 import '../widgets/app_update_checker.dart';
 import '../widgets/settings_subpage_app_bar.dart';
 import 'application_routing_screen.dart';
+import 'windows_application_proxy_screen.dart';
 import 'appearance_settings_screen.dart';
 import 'routing_settings_screen.dart';
 import 'ping_settings_screen.dart';
@@ -23,6 +25,7 @@ class SettingsScreen extends StatefulWidget {
     super.key,
     required this.vpnMode,
     required this.currentVpnMode,
+    this.hasPendingConnectionSettings,
     required this.onVpnModeChanged,
     required this.runtime,
     required this.themeMode,
@@ -38,6 +41,7 @@ class SettingsScreen extends StatefulWidget {
     required this.currentLocalSocksAuthSettings,
     required this.onLocalSocksAuthSettingsChanged,
     this.onManageSubscriptions,
+    this.coreVersionReader,
     this.connectionPolicy = const ConnectionPolicy(),
     this.onConnectionPolicyChanged,
     this.httpPingTarget = defaultHttpPingTarget,
@@ -46,6 +50,7 @@ class SettingsScreen extends StatefulWidget {
 
   final VpnMode vpnMode;
   final VpnMode Function() currentVpnMode;
+  final bool Function()? hasPendingConnectionSettings;
   final Future<void> Function(VpnMode) onVpnModeChanged;
   final VpnRuntime runtime;
   final ThemeMode themeMode;
@@ -62,6 +67,7 @@ class SettingsScreen extends StatefulWidget {
   final Future<void> Function(LocalSocksAuthSettings)
       onLocalSocksAuthSettingsChanged;
   final VoidCallback? onManageSubscriptions;
+  final Future<String?> Function(VpnMode)? coreVersionReader;
   final ConnectionPolicy connectionPolicy;
   final Future<void> Function(ConnectionPolicy)? onConnectionPolicyChanged;
   final String httpPingTarget;
@@ -76,6 +82,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const _repositoryUrl =
       'https://github.com/musiermoore/oksana-vpn-client';
   late final Future<String> _appVersion = _readAppVersion();
+  final _coreVersions = <VpnMode, Future<String?>>{};
+
+  Future<String?> _readCoreVersion(VpnMode mode) async {
+    try {
+      final read =
+          widget.coreVersionReader ?? const XrayCoreVersionService().read;
+      return XrayCoreVersionService.sanitize(await read(mode));
+    } catch (_) {
+      return null;
+    }
+  }
+
   late VpnMode _vpnMode = widget.runtime.supports(widget.vpnMode)
       ? widget.vpnMode
       : widget.supportsTun
@@ -168,16 +186,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
       widget.runtime is VpnPlatformFeatures &&
       (widget.runtime as VpnPlatformFeatures).supportsAppExclusions;
 
+  String get _appRoutingTitle =>
+      _supportsAppExclusions ? 'Роутинг приложения' : 'Прокси по приложениям';
+
+  String get _windowsAppProxySummary {
+    final policy = _routingSettings.windowsAppProxy;
+    if (policy == null) return 'Выбрать общий режим приложений';
+    final count = policy.paths.length;
+    return switch (policy.mode) {
+      PerAppProxyMode.off => 'Всё через VPN',
+      PerAppProxyMode.on => 'Только выбранные: $count',
+      PerAppProxyMode.bypass => 'Обход VPN: $count',
+    };
+  }
+
   Future<void> _openApplicationRouting({required bool exclusions}) async {
     final settings = await Navigator.of(context).push<VpnRoutingSettings>(
       MaterialPageRoute(
-        builder: (_) => ApplicationRoutingScreen(
-          settings: _routingSettings,
-          exclusions: exclusions,
-          loadApplications: widget.runtime is VpnApplicationCatalog
-              ? (widget.runtime as VpnApplicationCatalog).installedApplications
-              : null,
-        ),
+        builder: (_) => !exclusions && !_supportsAppExclusions
+            ? WindowsApplicationProxyScreen(
+                settings: _routingSettings,
+                loadApplications: widget.runtime is VpnApplicationCatalog
+                    ? (widget.runtime as VpnApplicationCatalog)
+                        .installedApplications
+                    : null,
+                loadIcon: widget.runtime is WindowsApplicationCatalog
+                    ? (widget.runtime as WindowsApplicationCatalog)
+                        .applicationIcon
+                    : null,
+              )
+            : ApplicationRoutingScreen(
+                settings: _routingSettings,
+                exclusions: exclusions,
+                title: exclusions ? 'Прокси по приложениям' : _appRoutingTitle,
+                loadIcon:
+                    exclusions && widget.runtime is AndroidApplicationCatalog
+                        ? (widget.runtime as AndroidApplicationCatalog)
+                            .applicationIcon
+                        : null,
+                loadApplications: widget.runtime is VpnApplicationCatalog
+                    ? (widget.runtime as VpnApplicationCatalog)
+                        .installedApplications
+                    : null,
+              ),
       ),
     );
     if (settings == null || !mounted) return;
@@ -303,7 +354,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) {
         _syncSettings();
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Не удалось применить настройки.')),
+          const SnackBar(content: Text('Не удалось сохранить настройки.')),
         );
       }
     } finally {
@@ -364,6 +415,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
                 children: [
+                  if (phase == VpnRuntimePhase.running &&
+                      widget.hasPendingConnectionSettings?.call() == true)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(
+                        'Настройки сохранены. Переподключите VPN для применения изменений.',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.primary, fontWeight: FontWeight.w600),
+                      ),
+                    ),
                   if (widget.runtime.supports(VpnMode.proxy) ||
                       widget.supportsTun) ...[
                     Text(
@@ -400,7 +461,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(height: 4),
                       Text(
                         _applying
-                            ? 'Применяем настройки подключения…'
+                            ? 'Сохраняем настройки подключения…'
                             : 'Дождитесь завершения подключения.',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
@@ -438,10 +499,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           enabled: canChange,
                           child: ListTile(
                             enabled: canChange,
-                            leading: Icon(Icons.do_not_disturb_on_outlined,
+                            leading: Icon(Icons.apps_outlined,
                                 color: colors.primary),
-                            title: const Text('Исключаем приложения'),
-                            subtitle: const Text('Подключаются вне VPN'),
+                            title: const Text('Прокси по приложениям'),
+                            subtitle: Text(_perAppProxySummary),
                             trailing: const Icon(Icons.chevron_right_rounded),
                             onTap: canChange
                                 ? () =>
@@ -455,9 +516,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             enabled: canChange,
                             leading:
                                 Icon(Icons.apps_rounded, color: colors.primary),
-                            title: const Text('Роутинг приложения'),
-                            subtitle:
-                                const Text('Правила для отдельных приложений'),
+                            title: Text(_appRoutingTitle),
+                            subtitle: Text(_supportsAppExclusions
+                                ? 'Правила для отдельных приложений'
+                                : _windowsAppProxySummary),
                             trailing: const Icon(Icons.chevron_right_rounded),
                             onTap: canChange
                                 ? () =>
@@ -569,7 +631,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 8),
-                    _buildLocalSocksAuthCard(theme, canChange, phase),
+                    _buildLocalSocksAuthCard(theme, canChange),
                   ],
                   const SizedBox(height: 24),
                   Text('Провайдеры подписок',
@@ -605,6 +667,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                   ),
+                  Card(
+                    child: FutureBuilder<String?>(
+                      key: ValueKey(_vpnMode),
+                      future: _coreVersions.putIfAbsent(
+                          _vpnMode, () => _readCoreVersion(_vpnMode)),
+                      builder: (context, snapshot) => ListTile(
+                        leading:
+                            Icon(Icons.memory_rounded, color: colors.primary),
+                        title: Text(Platform.isMacOS && _vpnMode == VpnMode.tun
+                          ? 'Версия ядра Xray (установлено для TUN)'
+                          : 'Версия ядра Xray'),
+                        subtitle: Text(
+                          snapshot.connectionState != ConnectionState.done
+                              ? 'Определяем…'
+                              : snapshot.data ?? 'Не удалось определить',
+                        ),
+                      ),
+                    ),
+                  ),
                   const SettingsActionCard(child: AppUpdateSettingsTile()),
                   SettingsActionCard(
                     child: ListTile(
@@ -628,14 +709,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildLocalSocksAuthCard(
     ThemeData theme,
     bool canChange,
-    VpnRuntimePhase phase,
   ) {
     final colors = theme.colorScheme;
     final validationError = _localSocksAuthSettings.validationError;
-    final willRestart = _vpnMode == VpnMode.proxy &&
-        phase == VpnRuntimePhase.running &&
-        _localSocksAuthHasChanges;
-
     return Card(
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -745,17 +821,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 alignment: Alignment.centerRight,
                 child: FilledButton.icon(
                   onPressed: canChange ? _saveLocalSocksAuthSettings : null,
-                  icon: Icon(willRestart
-                      ? Icons.restart_alt_rounded
-                      : Icons.save_rounded),
-                  label: Text(
-                      willRestart ? 'Сохранить и переподключить' : 'Сохранить'),
+                  icon: const Icon(Icons.save_rounded),
+                  label: const Text('Сохранить'),
                 ),
               ),
             ),
         ],
       ),
     );
+  }
+
+  String get _perAppProxySummary {
+    final count = _routingSettings.perAppProxyApps.length;
+    return switch (_routingSettings.perAppProxyMode) {
+      PerAppProxyMode.off => 'ВЫКЛ · Все приложения',
+      PerAppProxyMode.on => 'ВКЛ · Выбрано: $count',
+      PerAppProxyMode.bypass => 'Обход · Выбрано: $count',
+    };
   }
 
   String get _routingSummary {

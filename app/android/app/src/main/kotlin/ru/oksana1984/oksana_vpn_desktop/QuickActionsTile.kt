@@ -106,8 +106,18 @@ class QuickActionsTile : TileService() {
         }
     }
 
+    override fun onTileAdded() {
+        super.onTileAdded()
+        renderTile()
+        refresh(this)
+    }
+
     override fun onStartListening() {
         super.onStartListening()
+        renderTile()
+    }
+
+    private fun renderTile() {
         val state = OksanaVpnService.snapshot["state"]
         val tile = qsTile ?: return
         tile.state = when (state) {
@@ -121,7 +131,7 @@ class QuickActionsTile : TileService() {
                 "starting" -> "Подключение…"
                 "stopping" -> "Отключение…"
                 "running" -> "Отключить"
-                else -> when (QuickActionsBridge.action()) {
+                else -> when (if (OksanaVpnService.hasPreparedQuickConnect()) "connect" else QuickActionsBridge.action()) {
                     "connect" -> "Подключить"
                     "disconnect" -> "Отключить"
                     else -> "Открыть VPN"
@@ -144,6 +154,7 @@ class QuickActionsTile : TileService() {
         // not undo the user's choice. Starting still uses the selected profile.
         if (OksanaVpnService.snapshot["state"] == "running" &&
             OksanaVpnService.stopFromQuickAction()) return
+        if (OksanaVpnService.startFromQuickAction(this)) return
         val intent = QuickActionsBridge.activityIntent(this)
         if (Build.VERSION.SDK_INT >= 34) {
             startActivityAndCollapse(PendingIntent.getActivity(

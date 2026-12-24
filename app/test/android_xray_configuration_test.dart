@@ -79,6 +79,88 @@ void main() {
     value: 'com.android.chrome',
     action: RoutingAction.proxy,
   );
+  test('legacy exclusions migrate and explicit off preserves selections', () {
+    final legacy = VpnRoutingSettings.decode(
+      '{"enabled":false,"excludedApps":["com.example.app"]}',
+    );
+    expect(legacy.perAppProxyMode, PerAppProxyMode.bypass);
+    expect(legacy.perAppProxyApps, ['com.example.app']);
+    for (final mode in PerAppProxyMode.values) {
+      final restored = VpnRoutingSettings.decode(VpnRoutingSettings(
+        perAppProxyMode: mode,
+        perAppProxyApps: const ['com.example.app'],
+      ).encode());
+      expect(restored.perAppProxyMode, mode);
+      expect(restored.perAppProxyApps, ['com.example.app']);
+    }
+    expect(const VpnRoutingSettings().perAppProxyMode, PerAppProxyMode.off);
+    final unknown = VpnRoutingSettings.decode(
+      '{"perAppProxyMode":"unknown","perAppProxyApps":["com.example.app"]}',
+    );
+    expect(unknown.perAppProxyMode, PerAppProxyMode.off);
+    expect(unknown.perAppProxyApps, ['com.example.app']);
+  });
+
+  test('per-app off, on, bypass apply native filters only with TUN', () {
+    for (final mode in PerAppProxyMode.values) {
+      final routing = VpnRoutingSettings(
+        perAppProxyMode: mode,
+        perAppProxyApps: const ['com.example.app'],
+      );
+      final request = prepare(VpnMode.tun, routing);
+      if (mode == PerAppProxyMode.off) {
+        expect(request['apps'], isNull);
+        expect(request['allowApps'], isNull);
+      } else {
+        expect(request['apps'], ['com.example.app']);
+        expect(request['allowApps'], mode == PerAppProxyMode.on);
+      }
+      expect(prepare(VpnMode.proxy, routing)['apps'], isNull);
+    }
+    expect(
+      () => prepare(VpnMode.tun, const VpnRoutingSettings(
+        perAppProxyMode: PerAppProxyMode.on,
+      )),
+      throwsA(isA<VpnRuntimeException>()),
+    );
+  });
+
+  test('per-app allowlist intersects template allowlist', () {
+    final request = prepare(VpnMode.tun, const VpnRoutingSettings(
+      enabled: true,
+      perAppProxyMode: PerAppProxyMode.on,
+      perAppProxyApps: ['com.android.chrome', 'com.example.other'],
+      templates: [RoutingTemplate(
+        id: 'list',
+        name: 'Apps',
+        defaultAction: RoutingAction.direct,
+        rules: [appRule],
+      )],
+    ));
+    expect(request['allowApps'], true);
+    expect(request['apps'], ['com.android.chrome']);
+  });
+
+  test('per-app allowlist subtracts template direct applications', () {
+    final request = prepare(VpnMode.tun, const VpnRoutingSettings(
+      enabled: true,
+      perAppProxyMode: PerAppProxyMode.on,
+      perAppProxyApps: ['com.android.chrome', 'com.example.other'],
+      templates: [RoutingTemplate(
+        id: 'list',
+        name: 'Apps',
+        defaultAction: RoutingAction.proxy,
+        rules: [VpnRoutingRule(
+          type: RoutingTargetType.process,
+          value: 'com.android.chrome',
+          action: RoutingAction.direct,
+        )],
+      )],
+    ));
+    expect(request['allowApps'], true);
+    expect(request['apps'], ['com.example.other']);
+  });
+
   test('an app-only VPN allowlist is installed by Android', () {
     final request = prepare(
         VpnMode.tun,

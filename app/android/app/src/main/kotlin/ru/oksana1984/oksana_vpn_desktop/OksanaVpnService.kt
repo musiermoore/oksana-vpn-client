@@ -37,6 +37,7 @@ internal data class VpnRequest(
     val processRules: Boolean,
     val geoIp: ByteArray?,
     val geoSite: ByteArray?,
+    val quickConnectId: String? = null,
 )
 
 class OksanaVpnService : VpnService() {
@@ -78,9 +79,11 @@ class OksanaVpnService : VpnService() {
             error: String? = null,
             stage: String? = null,
             userInitiated: Boolean = false,
+            quickConnectId: String? = null,
         ) {
             snapshot = buildMap {
                 put("state", state)
+                if (state == "starting" || state == "running") quickConnectId?.let { put("quickConnectId", it) }
                 put("ports", ports)
                 error?.let { put("error", it) }
                 stage?.let { put("stage", it) }
@@ -100,7 +103,7 @@ class OksanaVpnService : VpnService() {
                 return
             }
             pending = request to result
-            publish("starting")
+            publish("starting", quickConnectId = request.quickConnectId)
             try {
                 context.startForegroundService(
                     Intent(context, OksanaVpnService::class.java).setAction(START),
@@ -110,6 +113,65 @@ class OksanaVpnService : VpnService() {
                 publish("error", error = "xray")
                 result.error("xray", null, null)
             }
+        }
+
+        // A single, short-lived, process-memory-only prepared connection. Never
+        // place this payload in an Intent, persist it, or use it for automatic start.
+        private data class Prepared(val request: VpnRequest, val wallExpiry: Long, val elapsedExpiry: Long)
+        private var prepared: Prepared? = null
+        private var preparedContext: Context? = null
+        private val expirePrepared = Runnable { invalidateQuickConnect() }
+
+        internal fun prepareQuickConnect(context: Context, request: VpnRequest, expiresAt: Long) {
+            invalidateQuickConnect()
+            val now = System.currentTimeMillis()
+            val ttl = (expiresAt - now).coerceIn(0L, 12 * 60 * 60 * 1000L)
+            if (ttl == 0L || request.config.length > 1024 * 1024 ||
+                request.allowApps && request.apps.isEmpty() ||
+                (request.geoIp?.size ?: 0) > 32 * 1024 * 1024 ||
+                (request.geoSite?.size ?: 0) > 32 * 1024 * 1024) return
+            prepared = Prepared(request, expiresAt, SystemClock.elapsedRealtime() + ttl)
+            preparedContext = context.applicationContext
+            main.postDelayed(expirePrepared, ttl)
+            QuickActionsTile.refresh(context)
+        }
+
+        internal fun invalidateQuickConnect() {
+            main.removeCallbacks(expirePrepared)
+            prepared = null
+            val context = preparedContext
+            preparedContext = null
+            context?.let { QuickActionsTile.refresh(it) }
+        }
+
+        internal fun hasPreparedQuickConnect(): Boolean {
+            val item = prepared ?: return false
+            if (item.wallExpiry <= System.currentTimeMillis() ||
+                item.elapsedExpiry <= SystemClock.elapsedRealtime()) {
+                invalidateQuickConnect()
+                return false
+            }
+            return true
+        }
+
+        internal fun startFromQuickAction(context: Context): Boolean {
+            if (!hasPreparedQuickConnect()) return false
+            val request = prepared?.request ?: return false
+            if (pending != null || active != null || snapshot["state"] !in listOf("disconnected", "error")) return false
+            // The tile may not ask Android for VPN permission in the background.
+            // A missing grant falls back to the existing permission UI.
+            if (request.tun && runCatching { VpnService.prepare(context) == null }.getOrDefault(false) == false) {
+                invalidateQuickConnect()
+                return false
+            }
+            if (!request.tun && instance?.expectsTun() == true) return false
+            var accepted = true
+            start(context, request, object : MethodChannel.Result {
+                override fun success(result: Any?) {}
+                override fun error(code: String, message: String?, details: Any?) { accepted = false }
+                override fun notImplemented() { accepted = false }
+            })
+            return accepted
         }
 
         internal fun stopFromQuickAction(): Boolean {
@@ -190,8 +252,7 @@ class OksanaVpnService : VpnService() {
     // different profile or open traffic when no user request is available.
     private fun awaitProfile() {
         waitingForProfile = true
-        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
+        val open = openAppIntent()
         val item = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Oksana VPN: требуется подключение")
             .setContentText("Откройте приложение и подключите VPN. Возможно, интернет заблокирован Android.")
@@ -301,7 +362,7 @@ class OksanaVpnService : VpnService() {
             if (error != null) {
                 finish(error, stage)
             } else {
-                publish("running", ports = request.ports)
+                publish("running", ports = request.ports, quickConnectId = request.quickConnectId)
                 notificationProfile = request.profileName to request.tun
                 lastTrafficTime = 0
                 trafficUpdate.run()
@@ -334,19 +395,16 @@ class OksanaVpnService : VpnService() {
     }
 
     private fun createTunnel(request: VpnRequest): ParcelFileDescriptor {
-        val intent = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
         val builder = Builder()
             .setSession("Oksana VPN")
-            .setConfigureIntent(intent)
+            .setConfigureIntent(openAppIntent())
             .setMtu(1500)
             .addAddress("172.19.0.1", 30)
             .addAddress("fdfe:dcba:9876::1", 126)
             .addRoute("0.0.0.0", 0)
             .addRoute("::", 0)
             .addDnsServer(TUN_DNS)
+        if (request.allowApps && request.apps.isEmpty()) throw VpnFailure("app_rules")
         try {
             request.apps.forEach {
                 if (request.allowApps) builder.addAllowedApplication(it)
@@ -415,9 +473,21 @@ class OksanaVpnService : VpnService() {
         }
     }
 
+    // The foreground service outlives the Flutter task. Opening from a system
+    // notification or Android VPN settings restores the UI, not the connection.
+    private fun openAppIntent(): PendingIntent {
+        val open = Intent(this, MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        return PendingIntent.getActivity(
+            this, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+    }
+
     private fun buildNotification(profileName: String, tun: Boolean, speed: String?): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
+        val open = openAppIntent()
         val stop = PendingIntent.getService(
             this, 1, Intent(this, OksanaVpnService::class.java).setAction(STOP), flags,
         )
@@ -506,6 +576,7 @@ class OksanaVpnService : VpnService() {
 
     override fun onRevoke() {
         main.post {
+            invalidateQuickConnect()
             if (active === this) {
                 stopSession(error = "revoked", userInitiated = true)
             } else {

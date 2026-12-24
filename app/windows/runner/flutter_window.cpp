@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "single_instance.h"
 
 FlutterWindow::FlutterWindow(
     const flutter::DartProject& project,
@@ -67,6 +68,47 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  switch (message) {
+    case kActivateExistingWindow:
+      RestoreAndFocus(hwnd);
+      return 0;
+    case WM_COPYDATA: {
+      const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+      if (!deep_link_channel_ || !data ||
+          data->dwData != kActivationLinkMessage || !data->lpData ||
+          data->cbData > kMaxOksanaAuthDeepLinkBytes) {
+        return FALSE;
+      }
+      const std::string_view link(static_cast<const char*>(data->lpData),
+                                  data->cbData);
+      if (!IsOksanaAuthDeepLink(link)) return FALSE;
+      deep_link_channel_->EnqueueAuthDeepLink(link);
+      RestoreAndFocus(hwnd);
+      return TRUE;
+    }
+    case WM_CLOSE:
+      SaveWindowSize(hwnd);
+      if (quick_actions_channel_ && quick_actions_channel_->HasIcon()) {
+        ShowWindow(hwnd, SW_HIDE);
+      } else {
+        // If Explorer cannot host the icon, keep a way to restore the window.
+        ShowWindow(hwnd, SW_MINIMIZE);
+      }
+      return 0;
+    case kRunRequestedExit:
+      if (quick_actions_channel_ &&
+          quick_actions_channel_->ConsumeExitRequest()) {
+        SaveWindowSize(hwnd);
+        DestroyWindow(hwnd);
+      }
+      return 0;
+    case WM_EXITSIZEMOVE:
+      SaveWindowSize(hwnd);
+      break;
+    case WM_ENDSESSION:
+      if (wparam) SaveWindowSize(hwnd);
+      break;
+  }
   if (quick_actions_channel_) {
     if (const auto result = quick_actions_channel_->HandleMessage(message, wparam, lparam)) {
       return *result;
@@ -88,7 +130,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_) flutter_controller_->engine()->ReloadSystemFonts();
       break;
   }
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show OverflowBoxFit;
@@ -29,15 +30,40 @@ import '../services/system_quick_actions.dart';
 import '../services/windows_update_handoff.dart';
 import '../widgets/profile_import_input_actions.dart';
 import '../vpn/vpn_runtime.dart';
+import '../vpn/android_vpn_runtime.dart';
 import '../vpn/vpn_diagnostic.dart';
 import '../vpn/vpn_runtime_factory.dart';
-import '../vpn/vpn_connection_restarter.dart';
 import '../widgets/brand_header.dart';
 import '../widgets/platform_emoji.dart';
 import 'settings_screen.dart';
 import 'subscription_screen.dart';
 
 const _freeSubscriptionKey = 'external:$freeSubscriptionUrl';
+
+// Saved preferences may change during a session. The active intent owns a
+// separate immutable snapshot, including policy and probe settings, so even
+// automatic recovery cannot apply those changes before an explicit reconnect.
+typedef _ConnectionPreferences = ({
+  VpnMode mode,
+  VpnRoutingSettings routing,
+  GlobalDnsSettings dns,
+  LocalSocksAuthSettings socks,
+  ConnectionPolicy policy,
+  ProfilePingMode pingMode,
+  String httpTarget,
+});
+
+typedef _PreparedAndroidConnection = ({
+  String id,
+  String source,
+  SubscriptionProfile profile,
+  _ConnectionPreferences preferences,
+  int? expiresAt,
+  DateTime preparedAt,
+});
+
+const _reconnectSettingsMessage =
+    'Настройки сохранены. Переподключите VPN для применения изменений.';
 
 String _profilePingModeLabel(ProfilePingMode mode) => switch (mode) {
       ProfilePingMode.http => 'HTTP',
@@ -157,7 +183,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   int _pingGeneration = 0;
   late int _selectedTab = widget.initialTab;
   bool _switchingServer = false;
-  bool _restartingForSettings = false;
+  bool _savingConnectionSettings = false;
+  _ConnectionPreferences? _sessionPreferences;
+  _PreparedAndroidConnection? _preparedAndroidConnection;
+  _PreparedAndroidConnection? _startingAndroidConnection;
+  bool _quickConnectRevoked = false;
   bool _connectionSettingsLoaded = false;
   List<String> _externalUrls = [freeSubscriptionUrl];
   final Set<String> _autoRefreshingKeys = {};
@@ -199,7 +229,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     if (!mounted || _lastLoggedDiagnostic == diagnostic.description) return;
     setState(() {
       _lastDiagnostic = diagnostic;
-      _lastDiagnosticMode = _selectedMode;
+      _lastDiagnosticMode = _effectivePreferences.mode;
       _lastDiagnosticSubscriptionKind =
           _activeSubscriptionKey == _freeSubscriptionKey
               ? 'Free'
@@ -227,6 +257,30 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
         state.diagnostic?.code == 'revoked' ||
         state.diagnostic?.code == 'cancelled') {
       _clearConnectionIntent();
+    }
+    if (state.phase == VpnRuntimePhase.starting &&
+        state.quickConnectId != null) {
+      final prepared = _preparedAndroidConnection;
+      _startingAndroidConnection = prepared?.id == state.quickConnectId
+          ? prepared
+          : null;
+      // A tile tap is an explicit new session, not automatic recovery of
+      // the previous one. Do not retain the old applied parameters.
+      if (_connectionDesired) _clearConnectionIntent();
+    }
+    final prepared = _startingAndroidConnection ?? _preparedAndroidConnection;
+    if (state.phase == VpnRuntimePhase.running &&
+        !_connectionDesired &&
+        state.quickConnectId != null &&
+        prepared != null &&
+        state.quickConnectId == prepared.id &&
+        prepared.source == _activeSubscriptionKey) {
+      _armConnectionIntent(prepared.profile,
+          preferences: prepared.preferences);
+      _selectedProfile = prepared.profile;
+    }
+    if (state.phase != VpnRuntimePhase.starting) {
+      _startingAndroidConnection = null;
     }
     final phaseChanged = state.phase != _lastLoggedPhase;
     if (phaseChanged) {
@@ -371,6 +425,141 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
 
   bool get _pinging => _pingingProfiles.isNotEmpty;
 
+  bool get _subscriptionControlsAvailable {
+    final phase = _runtime.snapshot.phase;
+    return !windowsUpdateHandoffActive &&
+        !_connectionOperation &&
+        !_switchingServer &&
+        !_savingConnectionSettings &&
+        !_pinging &&
+        (phase == VpnRuntimePhase.disconnected ||
+            phase == VpnRuntimePhase.running);
+  }
+
+  bool get _canRefreshSubscriptions =>
+      _subscriptionControlsAvailable &&
+      !_refreshingSubscriptions &&
+      !_loadingExternal &&
+      _autoRefreshingKeys.isEmpty;
+
+  bool get _canModifySubscriptions =>
+      _canRefreshSubscriptions && _externalStoreLoaded && !_savingFavorites;
+
+  // Android and desktop helpers may outlive the UI process. A restored
+  // native running state alone cannot identify its profile or preferences.
+  bool get _unidentifiedBackgroundSession =>
+      _runtime.snapshot.phase == VpnRuntimePhase.running &&
+      _intendedProfile == null;
+
+  bool get _canQuitSafely =>
+      mounted &&
+      _runtimeStatusObserved &&
+      _connectionSettingsLoaded &&
+      _runtime.snapshot.phase == VpnRuntimePhase.disconnected &&
+      !_connectionOperation &&
+      !_switchingServer &&
+      !_savingConnectionSettings &&
+      !_pinging &&
+      !_healthChecking &&
+      !_connectionDesired &&
+      !_recovery.pending;
+
+  Future<void> _invalidateAndroidQuickConnect() async {
+    final runtime = _runtime;
+    if (runtime is! AndroidVpnRuntime) return;
+    _preparedAndroidConnection = null;
+    await runtime.invalidateQuickConnect();
+  }
+
+  void _syncAndroidQuickConnect() {
+    final runtime = _runtime;
+    if (runtime is! AndroidVpnRuntime || !mounted) return;
+    final phase = runtime.snapshot.phase;
+    // The start event can arrive before the running event: retain the
+    // prepared ID so the confirmed session can be matched on readiness.
+    if (phase == VpnRuntimePhase.starting ||
+        phase == VpnRuntimePhase.stopping ||
+        _connectionOperation || _switchingServer) return;
+    final source = _activeSubscriptionKey;
+    final selected = _selectedProfile;
+    final preferences = _savedPreferences;
+    final eligible = !_quickConnectRevoked &&
+        _connectionSettingsLoaded &&
+        !_savingConnectionSettings &&
+        !_loadingExternal &&
+        !_refreshingSubscriptions &&
+        !_refreshingAccount &&
+        _autoRefreshingKeys.isEmpty &&
+        !_pinging &&
+        (!_connectionDesired || phase == VpnRuntimePhase.running) &&
+        !preferences.policy.fastest &&
+        source != null &&
+        selected != null &&
+        !_subscriptionExpired(source) &&
+        runtime.supports(preferences.mode);
+    SubscriptionProfile? candidate;
+    if (eligible) {
+      final profiles = _subscriptionSets()[source] ?? const <SubscriptionProfile>[];
+      if (profiles.contains(selected)) {
+        candidate = selected;
+      } else {
+        final matches = profiles
+            .where((profile) => profile.favoriteKey == selected.favoriteKey)
+            .toList();
+        if (matches.length == 1) candidate = matches.single;
+      }
+    }
+    if (candidate == null || source == null) {
+      if (_preparedAndroidConnection != null) {
+        unawaited(_invalidateAndroidQuickConnect());
+      }
+      return;
+    }
+
+    final expires = _metadataFor(source).expiresAt;
+    final previous = _preparedAndroidConnection;
+    final now = DateTime.now();
+    if (previous != null &&
+        previous.source == source &&
+        identical(previous.profile, candidate) &&
+        previous.expiresAt == expires &&
+        _sameConnectionPreferences(previous.preferences, preferences) &&
+        now.difference(previous.preparedAt) < const Duration(hours: 6)) {
+      return;
+    }
+    // A non-secret process-local ID: credentials and profiles never travel
+    // in the tile intent or quick-actions state channel.
+    final random = math.Random.secure();
+    final id = List.generate(16, (_) =>
+        random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+    _preparedAndroidConnection = (
+      id: id,
+      source: source,
+      profile: candidate,
+      preferences: preferences,
+      expiresAt: expires,
+      preparedAt: now,
+    );
+    unawaited(runtime.prepareQuickConnect(candidate, preferences.mode,
+        routingSettings: preferences.routing,
+        globalDnsSettings: preferences.dns,
+        localSocksAuthSettings: preferences.socks,
+        expiresAt: expires != null && expires > 0
+            ? DateTime.fromMillisecondsSinceEpoch(expires * 1000)
+            : null,
+        quickConnectId: id));
+  }
+
+  void _publishQuickActions() {
+    if (!mounted) return;
+    unawaited(_quickActions.update(
+      phase: _runtime.snapshot.phase,
+      canConnect: _canQuickConnect,
+      canQuit: _canQuitSafely,
+    ));
+    _syncAndroidQuickConnect();
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -395,19 +584,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_invalidateAndroidQuickConnect());
     _updateGateOwner = this;
-    AppUpdateService.instance.installAllowed = () =>
-        mounted &&
-        _runtimeStatusObserved &&
-        _connectionSettingsLoaded &&
-        _runtime.snapshot.phase == VpnRuntimePhase.disconnected &&
-        !_connectionOperation &&
-        !_switchingServer &&
-        !_restartingForSettings &&
-        !_pinging &&
-        !_healthChecking &&
-        !_connectionDesired &&
-        !_recovery.pending;
+    AppUpdateService.instance.installAllowed = () => _canQuitSafely;
     unawaited(_quickActions.start(onAction: (action) async {
       if (!mounted) return;
       if (action == SystemQuickAction.disconnect) {
@@ -427,6 +606,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     _diagnosticSubscription = _runtime.changes.listen((state) {
       _runtimeStatusObserved = true;
       _observeRuntime(state);
+      _publishQuickActions();
     });
     _primarySubscriptionError = widget.primarySubscriptionError;
     _primaryMetadata = widget.primaryMetadata;
@@ -458,6 +638,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       _accountError = null;
     });
     try {
+      await _invalidateAndroidQuickConnect();
       final profile = await _authApi.fetchProfile(token);
       if (!mounted) return;
       setState(() {
@@ -523,6 +704,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
         _localSocksAuthSettings = LocalSocksAuthSettings.createSecureDefault();
         _connectionSettingsLoaded = true;
       });
+    } finally {
+      _publishQuickActions();
     }
   }
 
@@ -728,14 +911,28 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   }
 
   void _selectAvailableSubscription() {
-    // While a connection or explicit switch is in progress, refreshes can update
-    // provider caches but must not change the displayed/selected runtime config.
+    // A refresh may replace provider profiles while the native connection is
+    // running. Keep the actual running configuration pinned until disconnect,
+    // but show all other fresh configurations immediately.
     final phase = _runtime.snapshot.phase;
     if (_switchingServer ||
-        (_selectedProfile != null &&
-            (phase == VpnRuntimePhase.running ||
-                phase == VpnRuntimePhase.starting ||
-                phase == VpnRuntimePhase.stopping))) {
+        phase == VpnRuntimePhase.starting ||
+        phase == VpnRuntimePhase.stopping) {
+      return;
+    }
+    if (phase == VpnRuntimePhase.running &&
+        _selectedProfile != null &&
+        !_unidentifiedBackgroundSession) {
+      final current = _selectedProfile!;
+      final fresh = List<SubscriptionProfile>.of(
+          _subscriptionSets()[_activeSubscriptionKey] ?? const []);
+      final same = fresh.indexWhere((p) => p.favoriteKey == current.favoriteKey);
+      if (same < 0) {
+        fresh.insert(0, current);
+      } else {
+        fresh[same] = current;
+      }
+      _profiles = fresh;
       return;
     }
 
@@ -809,6 +1006,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       _externalError = null;
       _externalUrls = SubscriptionStore.withManagedFree(urls);
     });
+    await _invalidateAndroidQuickConnect();
     final externalProfiles =
         await _fetchExternal(_externalUrls, progressive: true);
     if (!mounted) return;
@@ -888,10 +1086,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
 
   Future<void> _autoRefreshSubscription(String key) async {
     if (!mounted) return;
-    if (_runtime.snapshot.phase != VpnRuntimePhase.disconnected ||
-        _refreshingSubscriptions ||
-        _loadingExternal ||
-        _autoRefreshingKeys.isNotEmpty) {
+    if (!_canRefreshSubscriptions) {
       _scheduleSubscriptionUpdate(
         key,
         _metadataFor(key),
@@ -900,8 +1095,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       return;
     }
 
-    _autoRefreshingKeys.add(key);
+    setState(() => _autoRefreshingKeys.add(key));
     try {
+      await _invalidateAndroidQuickConnect();
       if (key == 'oksana') {
         final token = widget.authToken;
         if (token == null) return;
@@ -974,11 +1170,56 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
           delay:
               _metadataFor(key).refreshInterval ?? const Duration(minutes: 5));
     } finally {
-      _autoRefreshingKeys.remove(key);
+      if (mounted) {
+        setState(() => _autoRefreshingKeys.remove(key));
+      } else {
+        _autoRefreshingKeys.remove(key);
+      }
     }
   }
 
-  void _armConnectionIntent(SubscriptionProfile profile) {
+  _ConnectionPreferences get _savedPreferences => (
+        mode: _selectedMode,
+        routing: _routingSettings,
+        dns: _globalDnsSettings,
+        socks: _localSocksAuthSettings,
+        policy: _connectionPolicy,
+        pingMode: _profilePingMode,
+        httpTarget: _httpPingTarget,
+      );
+
+  _ConnectionPreferences get _effectivePreferences =>
+      _sessionPreferences ?? _savedPreferences;
+
+  bool get _hasPendingConnectionSettings {
+    final active = _sessionPreferences;
+    if (active == null) {
+      // A reopened background session has no confirmed settings snapshot.
+      return _runtime.snapshot.phase == VpnRuntimePhase.running;
+    }
+    return !_sameConnectionPreferences(active, _savedPreferences);
+  }
+
+  bool _sameConnectionPreferences(
+      _ConnectionPreferences active, _ConnectionPreferences saved) =>
+      active.mode == saved.mode &&
+        _canonicalRoutingSettings(active.routing) ==
+            _canonicalRoutingSettings(saved.routing) &&
+        active.dns.encode() == saved.dns.encode() &&
+        active.socks.encode() == saved.socks.encode() &&
+        active.policy.encode() == saved.policy.encode() &&
+        active.pingMode == saved.pingMode &&
+        active.httpTarget == saved.httpTarget;
+
+  void _armConnectionIntent(SubscriptionProfile profile,
+      {_ConnectionPreferences? preferences}) {
+    final previous = _effectivePreferences;
+    _sessionPreferences = preferences ?? _savedPreferences;
+    if (previous.pingMode != _sessionPreferences!.pingMode ||
+        previous.httpTarget != _sessionPreferences!.httpTarget) {
+      _pingGeneration++;
+      _pingResults.clear();
+    }
     _intentGeneration++;
     _connectionDesired = true;
     _intendedSubscriptionKey = _activeSubscriptionKey;
@@ -992,6 +1233,14 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     _connectionDesired = false;
     _intendedSubscriptionKey = null;
     _intendedProfile = null;
+    final previous = _sessionPreferences;
+    _sessionPreferences = null;
+    if (previous != null &&
+        (previous.pingMode != _profilePingMode ||
+            previous.httpTarget != _httpPingTarget)) {
+      _pingGeneration++;
+      _pingResults.clear();
+    }
     _recovery.disarm();
     _healthTimer?.cancel();
     _healthTimer = null;
@@ -1022,10 +1271,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       _selectedProfile = profile;
       _intendedProfile = profile;
     });
-    await _runtime.connect(profile, _selectedMode,
-        routingSettings: _routingSettings,
-        globalDnsSettings: _globalDnsSettings,
-        localSocksAuthSettings: _localSocksAuthSettings);
+    final preferences = _sessionPreferences!;
+    await _runtime.connect(profile, preferences.mode,
+        routingSettings: preferences.routing,
+        globalDnsSettings: preferences.dns,
+        localSocksAuthSettings: preferences.socks);
     // A native notification STOP may arrive while connect is awaiting.
     if (!_validIntent(generation) &&
         _runtime.snapshot.phase == VpnRuntimePhase.running) {
@@ -1036,7 +1286,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   Future<List<SubscriptionProfile>> _rankProfiles(
       List<SubscriptionProfile> candidates, int generation) async {
     if (_runtime is! VpnConnectivityProbe) return const [];
-    final target = Uri.parse(_httpPingTarget);
+    final target = Uri.parse(_effectivePreferences.httpTarget);
     return _fastestSelector.workingProfiles(
         candidates: candidates,
         probe: (profile) => (_runtime as VpnConnectivityProbe)
@@ -1057,6 +1307,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       }
     }
     if (mounted) setState(_selectAvailableSubscription);
+    _publishQuickActions();
   }
 
   bool _subscriptionExpired(String? key) {
@@ -1079,7 +1330,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       await _stopConnection();
       return;
     }
-    if (_connectionOperation ||
+    if (_savingConnectionSettings ||
+        _connectionOperation ||
         _switchingServer ||
         phase == VpnRuntimePhase.starting ||
         phase == VpnRuntimePhase.stopping) return;
@@ -1097,9 +1349,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     _armConnectionIntent(selectedProfile);
     final generation = _intentGeneration;
     _connectionOperation = true;
+    _publishQuickActions();
     try {
+      await _invalidateAndroidQuickConnect();
       var profile = selectedProfile;
-      if (_connectionPolicy.fastest && _runtime is VpnConnectivityProbe) {
+      if (_effectivePreferences.policy.fastest && _runtime is VpnConnectivityProbe) {
         setState(() => _choosingFastest = true);
         final ranked = await _rankProfiles(List.of(candidates), generation);
         if (!_validIntent(generation)) return;
@@ -1120,6 +1374,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     } finally {
       _connectionOperation = false;
       if (mounted) setState(() => _choosingFastest = false);
+      _publishQuickActions();
       if (_validIntent(generation) &&
           _runtime.snapshot.phase != VpnRuntimePhase.running)
         _scheduleRecovery();
@@ -1129,7 +1384,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   void _scheduleRecovery({bool immediate = false}) {
     if (!mounted ||
         !_connectionDesired ||
-        !_connectionPolicy.recoveryEnabled ||
+        !_effectivePreferences.policy.recoveryEnabled ||
         _connectionOperation ||
         _switchingServer) return;
     final state = _runtime.snapshot;
@@ -1156,7 +1411,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     if (!_validIntent(generation) ||
         _connectionOperation ||
         _switchingServer ||
-        !_connectionPolicy.recoveryEnabled) return;
+        !_effectivePreferences.policy.recoveryEnabled) return;
     final state = _runtime.snapshot;
     if (state.phase != VpnRuntimePhase.error &&
         state.phase != VpnRuntimePhase.disconnected) return;
@@ -1169,6 +1424,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       return;
     }
     _connectionOperation = true;
+    _publishQuickActions();
     if (mounted)
       setState(() {
         _switchingServer = true;
@@ -1176,14 +1432,14 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       });
     try {
       SubscriptionProfile? profile;
-      if (_connectionPolicy.failover && _runtime is VpnConnectivityProbe) {
+      if (_effectivePreferences.policy.failover && _runtime is VpnConnectivityProbe) {
         final alternatives =
             candidates.where((p) => p.favoriteKey != old?.favoriteKey).toList();
         final ranked = await _rankProfiles(alternatives, generation);
         profile = ranked.firstOrNull;
       }
       if (!_validIntent(generation)) return;
-      if (profile == null && _connectionPolicy.reconnect) {
+      if (profile == null && _effectivePreferences.policy.reconnect) {
         profile = candidates
             .where((p) => p.favoriteKey == old?.favoriteKey)
             .firstOrNull;
@@ -1203,6 +1459,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
           _switchingServer = false;
           _recoveringConnection = false;
         });
+      _publishQuickActions();
       if (_validIntent(generation) &&
           _runtime.snapshot.phase != VpnRuntimePhase.running)
         _scheduleRecovery();
@@ -1212,7 +1469,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   void _scheduleHealthMonitoring() {
     _healthTimer?.cancel();
     _healthTimer = null;
-    if (!_connectionDesired || !_connectionPolicy.recoveryEnabled) return;
+    if (!_connectionDesired || !_effectivePreferences.policy.recoveryEnabled) return;
     _healthTimer = Timer.periodic(const Duration(seconds: 45),
         (_) => unawaited(_checkConnectionHealth()));
   }
@@ -1220,7 +1477,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   Future<void> _checkConnectionHealth() async {
     if (!mounted ||
         !_connectionDesired ||
-        !_connectionPolicy.recoveryEnabled ||
+        !_effectivePreferences.policy.recoveryEnabled ||
         _healthChecking ||
         _connectionOperation ||
         _switchingServer ||
@@ -1233,8 +1490,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     _lastHealthCheck = DateTime.now();
     _healthChecking = true;
     try {
-      final healthy = await _currentCheck.checkConnectivity(_selectedMode,
-          _intendedProfile, _runtime.snapshot, Uri.parse(_httpPingTarget));
+      final healthy = await _currentCheck.checkConnectivity(_effectivePreferences.mode,
+          _intendedProfile, _runtime.snapshot, Uri.parse(_effectivePreferences.httpTarget));
       if (!_validIntent(generation) || healthy == null) return;
       if (healthy) {
         _healthFailures = 0;
@@ -1248,7 +1505,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       // down a running route, prove that at least one permitted profile works.
       final candidates = _subscriptionSets()[_intendedSubscriptionKey] ??
           const <SubscriptionProfile>[];
-      final checkCandidates = _connectionPolicy.failover
+      final checkCandidates = _effectivePreferences.policy.failover
           ? candidates
           : candidates
               .where((p) => p.favoriteKey == _intendedProfile?.favoriteKey)
@@ -1259,6 +1516,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
           _connectionOperation ||
           _switchingServer) return;
       _connectionOperation = true;
+      _publishQuickActions();
       if (mounted) setState(() => _switchingServer = true);
       try {
         await _runtime.disconnect();
@@ -1271,12 +1529,18 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       if (_validIntent(generation)) _scheduleRecovery(immediate: true);
     } finally {
       _healthChecking = false;
+      _publishQuickActions();
     }
   }
 
   Future<void> _inspectCurrentConnection() async {
     final state = _runtime.snapshot;
-    final mode = _selectedMode;
+    final preferences = _sessionPreferences;
+    if (preferences == null) {
+      _showMessage('Переподключите VPN перед проверкой текущего соединения.');
+      return;
+    }
+    final mode = preferences.mode;
     final profile = _selectedProfile;
     if (!_currentCheck.supports(mode, profile, state)) {
       _showMessage(
@@ -1289,8 +1553,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
               title: const Text('Проверить IP и страну?'),
               content: const Text(
                   'Один HTTPS-запрос к ipwho.is покажет, какой IP видит сервис. Он получит IP этого запроса, но не данные подписки. При раздельной маршрутизации запрос может идти напрямую.'),
+              actionsOverflowButtonSpacing: 8,
               actions: [
-                TextButton(
+                FilledButton(
                     onPressed: () => Navigator.pop(context, false),
                     child: const Text('Отмена')),
                 FilledButton(
@@ -1301,12 +1566,13 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     if (!mounted ||
         approved != true ||
         _runtime.snapshot.phase != VpnRuntimePhase.running ||
-        _selectedMode != mode ||
+        !identical(_sessionPreferences, preferences) ||
         !identical(_selectedProfile, profile)) return;
     final result =
         await _currentCheck.inspect(mode, profile, _runtime.snapshot);
     if (!mounted ||
         _runtime.snapshot.phase != VpnRuntimePhase.running ||
+        !identical(_sessionPreferences, preferences) ||
         !identical(_selectedProfile, profile)) return;
     await showDialog<void>(
         context: context,
@@ -1343,7 +1609,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed || !_connectionDesired) return;
+    if (state != AppLifecycleState.resumed) return;
+    _publishQuickActions();
+    if (!_connectionDesired) return;
     final phase = _runtime.snapshot.phase;
     if (phase == VpnRuntimePhase.running) {
       unawaited(_checkConnectionHealth());
@@ -1353,7 +1621,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   }
 
   Future<void> _selectProfile(SubscriptionProfile profile) async {
-    if (_connectionOperation ||
+    if (_savingConnectionSettings || _connectionOperation ||
         !_connectionSettingsLoaded ||
         _subscriptionExpired(_activeSubscriptionKey) ||
         !_profiles.contains(profile) ||
@@ -1362,12 +1630,14 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       return;
     }
     final phase = _runtime.snapshot.phase;
-    if (_connectionOperation ||
+    if (_savingConnectionSettings ||
+        _connectionOperation ||
         _switchingServer ||
         phase == VpnRuntimePhase.starting ||
         phase == VpnRuntimePhase.stopping ||
         (identical(profile, _selectedProfile) &&
-            phase == VpnRuntimePhase.running)) {
+            phase == VpnRuntimePhase.running &&
+            !_unidentifiedBackgroundSession)) {
       return;
     }
 
@@ -1376,12 +1646,14 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     _armConnectionIntent(profile);
     final generation = _intentGeneration;
     _connectionOperation = true;
+    _publishQuickActions();
     setState(() {
       _selectedProfile = profile;
       _switchingServer = shouldStopFirst;
     });
 
     try {
+      await _invalidateAndroidQuickConnect();
       if (shouldStopFirst) {
         await _runtime.disconnect();
         if (_runtime.snapshot.phase == VpnRuntimePhase.error) {
@@ -1396,6 +1668,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     } finally {
       _connectionOperation = false;
       if (mounted) setState(() => _switchingServer = false);
+      _publishQuickActions();
       if (_validIntent(generation) &&
           _runtime.snapshot.phase != VpnRuntimePhase.running)
         _scheduleRecovery();
@@ -1405,36 +1678,41 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   Future<void> _selectSubscription(String key) async {
     final nextProfiles = _subscriptionSets()[key];
     final phase = _runtime.snapshot.phase;
-    if (_connectionOperation ||
+    if (!_canRefreshSubscriptions ||
         nextProfiles == null ||
-        key == _activeSubscriptionKey ||
-        _switchingServer ||
-        phase == VpnRuntimePhase.starting ||
-        phase == VpnRuntimePhase.stopping) {
+        key == _activeSubscriptionKey) {
       return;
     }
 
     final wasRunning = phase == VpnRuntimePhase.running;
-    if (wasRunning && nextProfiles.isEmpty) {
-      _showMessage('В выбранной подписке нет доступных конфигураций.');
+    if (wasRunning && (nextProfiles.isEmpty || _subscriptionExpired(key))) {
+      _showMessage(_subscriptionExpired(key)
+          ? 'Срок действия выбранной подписки истёк.'
+          : 'В выбранной подписке нет доступных конфигураций.');
       return;
     }
     if (wasRunning && !_connectionSettingsLoaded) {
       _showMessage('Загружаем настройки подключения…');
       return;
     }
+
     _clearConnectionIntent();
-    setState(
-        () => _switchingServer = wasRunning || phase == VpnRuntimePhase.error);
+    final switchGeneration = _intentGeneration;
+    _connectionOperation = true;
+    setState(() => _switchingServer = wasRunning);
+    _publishQuickActions();
     try {
-      if (wasRunning || phase == VpnRuntimePhase.error) {
+      await _invalidateAndroidQuickConnect();
+      if (wasRunning) {
         await _runtime.disconnect();
-        if (_runtime.snapshot.phase == VpnRuntimePhase.error) {
+        if (_runtime.snapshot.phase != VpnRuntimePhase.disconnected) {
           throw VpnRuntimeException(
             _runtime.snapshot.errorMessage ?? 'Не удалось отключить VPN.',
           );
         }
       }
+      // A notification/tile stop during the switch must cancel reconnection.
+      if (!mounted || switchGeneration != _intentGeneration) return;
       final profiles =
           List<SubscriptionProfile>.of(_subscriptionSets()[key] ?? const []);
       final profile = profiles.firstOrNull;
@@ -1442,19 +1720,23 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
         _activeSubscriptionKey = key;
         _profiles = profiles;
         _selectedProfile = profile;
+        _pingGeneration++;
         _pingResults.clear();
       });
-      if (wasRunning && profile != null) {
+      if (wasRunning && profile != null && !_subscriptionExpired(key)) {
         _armConnectionIntent(profile);
         await _connectIntended(profile, _intentGeneration);
       }
     } catch (error) {
       _recordConnectionError(error);
     } finally {
+      _connectionOperation = false;
       if (mounted) setState(() => _switchingServer = false);
+      _publishQuickActions();
       if (_connectionDesired &&
-          _runtime.snapshot.phase != VpnRuntimePhase.running)
+          _runtime.snapshot.phase != VpnRuntimePhase.running) {
         _scheduleRecovery();
+      }
     }
   }
 
@@ -1477,9 +1759,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     try {
       return await ProfilePingService.measure(
         profile: profile,
-        mode: _profilePingMode,
+        mode: _effectivePreferences.pingMode,
         runtime: _runtime,
-        httpTestUri: Uri.parse(_httpPingTarget),
+        httpTestUri: Uri.parse(_effectivePreferences.httpTarget),
       );
     } catch (_) {
       return -1;
@@ -1488,12 +1770,20 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
 
   void _selectProfilePingMode(ProfilePingMode mode) {
     if (mode == _profilePingMode) return;
-    setState(() {
-      _profilePingMode = mode;
-      _pingGeneration++;
-      _pingResults.clear();
-    });
-    unawaited(_settingsStore.saveProfilePingMode(mode).catchError((_) {}));
+    unawaited(_saveConnectionSetting(
+      () => _settingsStore.saveProfilePingMode(mode),
+      () {
+        _profilePingMode = mode;
+        if (_sessionPreferences == null) {
+          _pingGeneration++;
+          _pingResults.clear();
+        }
+      },
+    ).catchError((Object error) {
+      _showMessage(error is VpnRuntimeException
+          ? error.message
+          : 'Не удалось сохранить способ проверки.');
+    }));
   }
 
   Future<void> _pingAllProfiles() async {
@@ -1503,6 +1793,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       await _pingProfiles(List<SubscriptionProfile>.of(_profiles));
     } finally {
       if (mounted) setState(() => _pingingAll = false);
+      _publishQuickActions();
     }
   }
 
@@ -1541,15 +1832,13 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     } finally {
       _pingingProfiles.removeAll(profiles);
       if (mounted) setState(() {});
+      _publishQuickActions();
     }
   }
 
   Future<void> _updateSubscriptions() async {
     final authToken = widget.authToken;
-    if (_refreshingSubscriptions ||
-        _loadingExternal ||
-        _autoRefreshingKeys.isNotEmpty ||
-        _runtime.snapshot.phase != VpnRuntimePhase.disconnected) {
+    if (!_canRefreshSubscriptions) {
       return;
     }
 
@@ -1561,79 +1850,93 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       _externalError = null;
     });
 
-    List<SubscriptionProfile>? refreshedPrimary;
-    SubscriptionMetadata? refreshedPrimaryMetadata;
-    AuthProfile? refreshedAccountProfile;
-    String? primaryError;
-    if (authToken != null) {
-      try {
-        final account = await _authApi.fetchProfile(authToken);
-        refreshedAccountProfile = account;
-        final loaded = await _loadMain(account.uuid, authToken);
-        refreshedPrimary = loaded.profiles;
-        refreshedPrimaryMetadata = loaded.metadata;
-      } on AuthApiException catch (error) {
-        primaryError = error.message;
-        if (error.accessDenied) {
-          try {
-            await _profileCache
-                .evict(SubscriptionProfileCache.mainKey(authToken));
-          } catch (_) {}
-          _primaryProfiles.clear();
-          _cachedSources.remove('oksana');
-        } else if (error.retryable) {
-          _cachedSources.add('oksana');
+    try {
+      await _invalidateAndroidQuickConnect();
+      List<SubscriptionProfile>? refreshedPrimary;
+      SubscriptionMetadata? refreshedPrimaryMetadata;
+      AuthProfile? refreshedAccountProfile;
+      String? primaryError;
+      if (authToken != null) {
+        try {
+          final account = await _authApi.fetchProfile(authToken);
+          refreshedAccountProfile = account;
+          final loaded = await _loadMain(account.uuid, authToken);
+          refreshedPrimary = loaded.profiles;
+          refreshedPrimaryMetadata = loaded.metadata;
+        } on AuthApiException catch (error) {
+          primaryError = error.message;
+          if (error.accessDenied) {
+            try {
+              await _profileCache
+                  .evict(SubscriptionProfileCache.mainKey(authToken));
+            } catch (_) {}
+            _primaryProfiles.clear();
+            _cachedSources.remove('oksana');
+          } else if (error.retryable) {
+            _cachedSources.add('oksana');
+          }
+        } on SubscriptionApiException catch (error) {
+          primaryError = error.message;
         }
-      } on SubscriptionApiException catch (error) {
-        primaryError = error.message;
+      }
+
+      if (!_externalStoreLoaded) {
+        try {
+          final stored = await _subscriptionStore.readExternalSubscriptions();
+          if (!mounted) return;
+          _externalUrls = SubscriptionStore.withManagedFree(stored);
+          _externalStoreLoaded = true;
+        } catch (_) {
+          // Retry again on the next explicit refresh without replacing saved URLs.
+        }
+      }
+      final refreshedExternal = await _fetchExternal(_externalUrls);
+      if (!mounted) return;
+
+      setState(() {
+        if (refreshedAccountProfile != null) {
+          _accountProfile = refreshedAccountProfile;
+          _accountError = null;
+        }
+        if (refreshedPrimary != null) {
+          _primaryProfiles
+            ..clear()
+            ..addAll(refreshedPrimary);
+          _primaryMetadata = refreshedPrimaryMetadata!;
+          _primarySubscriptionError = null;
+          _scheduleSubscriptionUpdate('oksana', refreshedPrimaryMetadata);
+        } else if (authToken != null) {
+          _primarySubscriptionError = primaryError;
+          _scheduleSubscriptionUpdate('oksana', _primaryMetadata,
+              delay: const Duration(minutes: 5));
+        }
+        _mergeExternalResults(refreshedExternal);
+        _scheduleExternalUpdates(refreshedExternal);
+        _pingResults.clear();
+        _selectAvailableSubscription();
+        _loadingExternal = false;
+        _refreshingSubscriptions = false;
+        if (primaryError != null) _subscriptionError = primaryError;
+        if (_externalError != null) _subscriptionError ??= _externalError;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _subscriptionError =
+            'Не удалось обновить подписки.');
+      }
+    } finally {
+      if (mounted && (_loadingExternal || _refreshingSubscriptions)) {
+        setState(() {
+          _loadingExternal = false;
+          _refreshingSubscriptions = false;
+          _selectAvailableSubscription();
+        });
       }
     }
-
-    if (!_externalStoreLoaded) {
-      try {
-        final stored = await _subscriptionStore.readExternalSubscriptions();
-        if (!mounted) return;
-        _externalUrls = SubscriptionStore.withManagedFree(stored);
-        _externalStoreLoaded = true;
-      } catch (_) {
-        // Retry again on the next explicit refresh without replacing saved URLs.
-      }
-    }
-    final refreshedExternal = await _fetchExternal(_externalUrls);
-    if (!mounted) return;
-
-    setState(() {
-      if (refreshedAccountProfile != null) {
-        _accountProfile = refreshedAccountProfile;
-        _accountError = null;
-      }
-      if (refreshedPrimary != null) {
-        _primaryProfiles
-          ..clear()
-          ..addAll(refreshedPrimary);
-        _primaryMetadata = refreshedPrimaryMetadata!;
-        _primarySubscriptionError = null;
-        _scheduleSubscriptionUpdate('oksana', refreshedPrimaryMetadata);
-      } else if (authToken != null) {
-        _primarySubscriptionError = primaryError;
-        _scheduleSubscriptionUpdate('oksana', _primaryMetadata,
-            delay: const Duration(minutes: 5));
-      }
-      _mergeExternalResults(refreshedExternal);
-      _scheduleExternalUpdates(refreshedExternal);
-      _pingResults.clear();
-      _selectAvailableSubscription();
-      _loadingExternal = false;
-      _refreshingSubscriptions = false;
-      if (primaryError != null) _subscriptionError = primaryError;
-      if (_externalError != null) _subscriptionError ??= _externalError;
-    });
   }
 
   Future<void> _addExternalSubscription() async {
-    if (_loadingExternal ||
-        !_externalStoreLoaded ||
-        _autoRefreshingKeys.isNotEmpty) return;
+    if (!_canModifySubscriptions) return;
     final String url;
     try {
       url = ProfileImportParser.sourceFromInput(_externalUrlController.text);
@@ -1644,9 +1947,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     if (url.isEmpty ||
         SubscriptionStore.isManagedFree(url) ||
         _externalUrls.contains(url) ||
-        _loadingExternal ||
-        !_externalStoreLoaded ||
-        _autoRefreshingKeys.isNotEmpty) {
+        !_canModifySubscriptions) {
       return;
     }
     final urls = SubscriptionStore.withManagedFree([..._externalUrls, url]);
@@ -1655,6 +1956,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       _externalError = null;
     });
     try {
+      await _invalidateAndroidQuickConnect();
       final loaded = await _loadExternal(url, importing: true);
       await _subscriptionStore.saveExternalSubscriptions(urls);
       await _profileCache.save(
@@ -1688,39 +1990,122 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   }
 
   Future<void> _removeExternalSubscription(String url) async {
-    if (SubscriptionStore.isManagedFree(url) ||
-        _loadingExternal ||
-        !_externalStoreLoaded ||
-        _autoRefreshingKeys.isNotEmpty) {
+    if (!_canModifySubscriptions ||
+        SubscriptionStore.isManagedFree(url) ||
+        !_externalUrls.contains(url)) {
       return;
     }
-    final urls = _externalUrls.where((value) => value != url).toList();
-    setState(() => _loadingExternal = true);
+    final key = 'external:$url';
+    bool removesConnection() =>
+        _runtime.snapshot.phase == VpnRuntimePhase.running &&
+        (_activeSubscriptionKey == key ||
+            _intendedSubscriptionKey == key ||
+            _unidentifiedBackgroundSession);
+    final needsDisconnect = removesConnection();
+    if (needsDisconnect) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Удалить активную подписку?'),
+          content: const Text(
+              'Перед удалением текущее VPN-подключение будет отключено.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Отключить и удалить'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+    if (!_canModifySubscriptions ||
+        !_externalUrls.contains(url) ||
+        (!needsDisconnect && removesConnection())) {
+      return;
+    }
+
+    final disconnect = removesConnection();
+    final urls = SubscriptionStore.withManagedFree(
+        _externalUrls.where((value) => value != url));
+    if (disconnect || _intendedSubscriptionKey == key) {
+      _clearConnectionIntent();
+    }
+    if (disconnect) _connectionOperation = true;
+    setState(() {
+      _loadingExternal = true;
+      _externalError = null;
+      if (disconnect) _switchingServer = true;
+    });
+    _publishQuickActions();
     try {
+      await _invalidateAndroidQuickConnect();
+      if (disconnect) {
+        await _runtime.disconnect();
+        if (_runtime.snapshot.phase != VpnRuntimePhase.disconnected) {
+          throw const VpnRuntimeException(
+              'Не удалось отключить VPN. Подписка не удалена.');
+        }
+      }
       await _subscriptionStore.saveExternalSubscriptions(urls);
-      _fallbackUrls.remove(url);
+      final removedFallback = _fallbackUrls.remove(url);
       _cachedSources.remove(url);
       _fallbackActive.remove(url);
+      _subscriptionTimers.remove(key)?.cancel();
       try {
         await _profileCache.evict(SubscriptionProfileCache.externalKey(url));
       } catch (_) {}
-      try {
-        await _fallbackStore.save(_fallbackUrls);
-      } catch (_) {}
-      if (mounted) await _refreshAllExternal(urls);
-    } catch (_) {
+      if (removedFallback != null) {
+        try {
+          await _fallbackStore.save(_fallbackUrls);
+        } catch (_) {}
+      }
+      if (_favoriteProfilesBySubscription.remove(key) != null) {
+        try {
+          await _subscriptionStore.saveFavoriteProfiles(
+            _favoriteProfilesBySubscription.map(
+                (key, value) => MapEntry(key, Set<String>.of(value))),
+          );
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() {
+        _externalUrls = urls;
+        _mergeExternalResults(const {});
+        _pingGeneration++;
+        _pingResults.clear();
+        if (disconnect) _switchingServer = false;
+        _selectAvailableSubscription();
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _externalError = error is VpnRuntimeException
+              ? error.message
+              : 'Не удалось сохранить список подписок.';
+        });
+      }
+    } finally {
+      if (disconnect) _connectionOperation = false;
       if (mounted) {
         setState(() {
           _loadingExternal = false;
-          _externalError = 'Не удалось сохранить список подписок.';
+          if (disconnect) _switchingServer = false;
         });
       }
+      _publishQuickActions();
     }
   }
 
   Future<void> _logout() async {
     final authToken = widget.authToken;
     if (authToken == null) return;
+    _quickConnectRevoked = true;
+    await _invalidateAndroidQuickConnect();
     _clearConnectionIntent();
     try {
       await _profileCache.clearMain();
@@ -1771,21 +2156,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
 
   Future<void> _changeMode(VpnMode mode) async {
     if (mode == _selectedMode) return;
-    _ensureSettingsCanChange();
     if (!_runtime.supports(mode)) {
       throw const VpnRuntimeException('Этот режим недоступен на устройстве.');
     }
-    final wasRunning = _runtime.snapshot.phase == VpnRuntimePhase.running;
-    if (wasRunning && _selectedProfile == null) {
-      throw const VpnRuntimeException('Не выбран сервер для переподключения.');
-    }
-    setState(() => _selectedMode = mode);
-    final saving = _saveVpnMode(mode);
-    if (wasRunning) {
-      await _restartForSettings(saving);
-    } else {
-      await saving;
-    }
+    await _saveConnectionSetting(
+        () => _settingsStore.saveVpnMode(mode), () => _selectedMode = mode);
   }
 
   void _setModeFromDesktop(VpnMode mode) {
@@ -1796,31 +2171,14 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     }));
   }
 
-  Future<void> _saveVpnMode(VpnMode mode) async {
-    try {
-      await _settingsStore.saveVpnMode(mode);
-    } catch (_) {
-      // Keep the selected mode for this session if storage is unavailable.
-    }
-  }
-
   Future<void> _changeRoutingSettings(VpnRoutingSettings settings) async {
     if (_canonicalRoutingSettings(_routingSettings) ==
         _canonicalRoutingSettings(settings)) {
       return;
     }
-    _ensureSettingsCanChange();
-    final wasRunning = _runtime.snapshot.phase == VpnRuntimePhase.running;
-    if (wasRunning && _selectedProfile == null) {
-      throw const VpnRuntimeException('Не выбран сервер для переподключения.');
-    }
-    setState(() => _routingSettings = settings);
-    final saving = _saveRoutingSettings(settings);
-    if (wasRunning) {
-      await _restartForSettings(saving);
-    } else {
-      await saving;
-    }
+    await _saveConnectionSetting(
+        () => _settingsStore.saveRoutingSettings(settings),
+        () => _routingSettings = settings);
   }
 
   Future<void> _changeLocalSocksAuthSettings(
@@ -1830,36 +2188,16 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     if (settings.enabled && settings.validationError != null) {
       throw VpnRuntimeException(settings.validationError!);
     }
-    _ensureSettingsCanChange();
-    final wasRunning = _selectedMode == VpnMode.proxy &&
-        _runtime.snapshot.phase == VpnRuntimePhase.running;
-    if (wasRunning && _selectedProfile == null) {
-      throw const VpnRuntimeException('Не выбран сервер для переподключения.');
-    }
-    setState(() => _localSocksAuthSettings = settings);
-    final saving = _saveLocalSocksAuthSettings(settings);
-    if (wasRunning) {
-      await _restartForSettings(saving);
-    } else {
-      await saving;
-    }
+    await _saveConnectionSetting(
+        () => _settingsStore.saveLocalSocksAuthSettings(settings),
+        () => _localSocksAuthSettings = settings);
   }
 
   Future<void> _changeGlobalDnsSettings(GlobalDnsSettings settings) async {
     if (_globalDnsSettings.encode() == settings.encode()) return;
-    _ensureSettingsCanChange();
-    final wasRunning = _selectedMode == VpnMode.tun &&
-        _runtime.snapshot.phase == VpnRuntimePhase.running;
-    if (wasRunning && _selectedProfile == null) {
-      throw const VpnRuntimeException('Не выбран сервер для переподключения.');
-    }
-    setState(() => _globalDnsSettings = settings);
-    final saving = _saveGlobalDnsSettings(settings);
-    if (wasRunning) {
-      await _restartForSettings(saving);
-    } else {
-      await saving;
-    }
+    await _saveConnectionSetting(
+        () => _settingsStore.saveGlobalDnsSettings(settings),
+        () => _globalDnsSettings = settings);
   }
 
   String _canonicalRoutingSettings(VpnRoutingSettings settings) =>
@@ -1869,75 +2207,43 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
             ? [settings.activeTemplate]
             : settings.templates,
         activeTemplateId: settings.activeTemplate.id,
-        excludedApps: settings.excludedApps,
+        perAppProxyMode: settings.perAppProxyMode,
+        perAppProxyApps: settings.perAppProxyApps,
+        windowsAppProxy: settings.windowsAppProxy,
       ).encode();
 
-  void _ensureSettingsCanChange() {
+  Future<void> _saveConnectionSetting(
+      Future<void> Function() persist, VoidCallback update) async {
     if (!_connectionSettingsLoaded) {
-      throw const VpnRuntimeException('Загружаем настройки подключения.');
+      throw const VpnRuntimeException('Загружаем настройки подключения…');
     }
     final phase = _runtime.snapshot.phase;
-    if (_connectionOperation ||
+    if (_savingConnectionSettings ||
+        _connectionOperation ||
         _switchingServer ||
         phase == VpnRuntimePhase.starting ||
         phase == VpnRuntimePhase.stopping) {
-      throw const VpnRuntimeException('Дождитесь завершения подключения.');
+      throw const VpnRuntimeException('Дождитесь завершения текущего действия.');
     }
-  }
-
-  Future<void> _restartForSettings(Future<void> saving) async {
-    final profile = _selectedProfile;
-    if (profile == null) {
-      throw const VpnRuntimeException('Не выбран сервер для переподключения.');
-    }
-    setState(() {
-      _switchingServer = true;
-      _restartingForSettings = true;
-    });
+    setState(() => _savingConnectionSettings = true);
+    _publishQuickActions();
     try {
-      await restartVpnConnection(
-        runtime: _runtime,
-        profile: profile,
-        mode: _selectedMode,
-        routingSettings: _routingSettings,
-        globalDnsSettings: _globalDnsSettings,
-        localSocksAuthSettings: _localSocksAuthSettings,
-        shouldReconnect: () => mounted,
-      );
-    } finally {
-      await saving;
-      if (mounted) {
-        setState(() {
-          _switchingServer = false;
-          _restartingForSettings = false;
-        });
+      await _invalidateAndroidQuickConnect();
+      await persist();
+      if (!mounted) return;
+      setState(update);
+      if (_hasPendingConnectionSettings &&
+          (_runtime.snapshot.phase == VpnRuntimePhase.running ||
+              _connectionDesired)) {
+        _showMessage(_reconnectSettingsMessage);
+      } else if (_runtime.snapshot.phase == VpnRuntimePhase.running) {
+        _showMessage('Настройки сохранены. Переподключение не требуется.');
+      } else {
+        _showMessage('Настройки сохранены. Будут использованы при подключении.');
       }
-    }
-  }
-
-  Future<void> _saveRoutingSettings(VpnRoutingSettings settings) async {
-    try {
-      await _settingsStore.saveRoutingSettings(settings);
-    } catch (_) {
-      if (mounted) _showMessage('Не удалось сохранить правила маршрутизации.');
-    }
-  }
-
-  Future<void> _saveGlobalDnsSettings(GlobalDnsSettings settings) async {
-    try {
-      await _settingsStore.saveGlobalDnsSettings(settings);
-    } catch (_) {
-      if (mounted) _showMessage('Не удалось сохранить настройки DNS.');
-    }
-  }
-
-  Future<void> _saveLocalSocksAuthSettings(
-    LocalSocksAuthSettings settings,
-  ) async {
-    try {
-      await _settingsStore.saveLocalSocksAuthSettings(settings);
-    } catch (_) {
-      if (mounted) _showMessage('Не удалось сохранить настройки SOCKS5.');
+    } finally {
+      if (mounted) setState(() => _savingConnectionSettings = false);
+      _publishQuickActions();
     }
   }
 
@@ -1947,16 +2253,10 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   }
 
   Future<void> _changeConnectionPolicy(ConnectionPolicy value) async {
-    await _settingsStore.saveConnectionPolicy(value);
-    if (!mounted) return;
-    setState(() => _connectionPolicy = value);
-    if (!value.recoveryEnabled) {
-      _recovery.cancel();
-      _healthTimer?.cancel();
-      _healthTimer = null;
-    } else if (_connectionDesired &&
-        _runtime.snapshot.phase == VpnRuntimePhase.running)
-      _scheduleHealthMonitoring();
+    if (_connectionPolicy.encode() == value.encode()) return;
+    await _saveConnectionSetting(
+        () => _settingsStore.saveConnectionPolicy(value),
+        () => _connectionPolicy = value);
   }
 
   Future<void> _changeHttpPingTarget(String target) async {
@@ -1964,12 +2264,14 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     if (normalized == null) {
       throw const VpnRuntimeException('Некорректный адрес HTTP-проверки.');
     }
-    await _settingsStore.saveHttpPingTarget(normalized);
-    if (!mounted) return;
-    setState(() {
+    if (normalized == _httpPingTarget) return;
+    await _saveConnectionSetting(
+        () => _settingsStore.saveHttpPingTarget(normalized), () {
       _httpPingTarget = normalized;
-      _pingGeneration++;
-      _pingResults.clear();
+      if (_sessionPreferences == null) {
+        _pingGeneration++;
+        _pingResults.clear();
+      }
     });
   }
 
@@ -1979,6 +2281,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
         builder: (_) => SettingsScreen(
           vpnMode: _selectedMode,
           currentVpnMode: () => _selectedMode,
+          hasPendingConnectionSettings: () => _hasPendingConnectionSettings,
           onVpnModeChanged: _changeMode,
           runtime: _runtime,
           themeMode: _selectedThemeMode,
@@ -2009,11 +2312,13 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   bool get _canQuickConnect =>
       !windowsUpdateHandoffActive &&
       _connectionSettingsLoaded &&
+      !_savingConnectionSettings &&
       !_switchingServer &&
       !_connectionOperation &&
       !_pinging &&
       !_connectionDesired &&
       _selectedProfile != null &&
+      !_subscriptionExpired(_activeSubscriptionKey) &&
       (_subscriptionSets()[_activeSubscriptionKey]
               ?.contains(_selectedProfile) ??
           false) &&
@@ -2029,8 +2334,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       builder: (context, runtimeSnapshot) {
         final state = runtimeSnapshot.data ?? _runtime.snapshot;
         final phase = state.phase;
-        unawaited(
-            _quickActions.update(phase: phase, canConnect: _canQuickConnect));
+        _publishQuickActions();
         final isBusy = phase == VpnRuntimePhase.starting ||
             phase == VpnRuntimePhase.stopping;
         final isRunning = phase == VpnRuntimePhase.running;
@@ -2050,7 +2354,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                     isRunning: isRunning,
                   ),
                 1 => _buildSubscriptionsView(
-                    canUpdate: canUpdate,
+                    canUpdate: _canRefreshSubscriptions,
                     desktop: isDesktop,
                   ),
                 _ => _buildProfileView(
@@ -2182,12 +2486,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
             EdgeInsets.fromLTRB(desktop ? 24 : 10, 8, desktop ? 24 : 10, 8),
         child: Row(
           children: [
-            Image.asset(
-              'assets/brand/oksana-logo.png',
-              width: 34,
-              height: 34,
-              fit: BoxFit.contain,
-            ),
+            const BrandLogo(size: 34),
             const SizedBox(width: 10),
             const Expanded(
               child: Align(
@@ -2261,6 +2560,22 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
               ),
       );
 
+  Widget _pendingSettingsNotice(ThemeData theme) {
+    final current = _sessionPreferences?.mode;
+    final activeMode = current == null || current == _selectedMode
+        ? ''
+        : ' Текущий режим: ${current == VpnMode.tun ? 'TUN' : 'Proxy'}.';
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Text(
+        'Переподключите VPN для применения сохранённых настроек.$activeMode',
+        textAlign: TextAlign.center,
+        style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.primary, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+
   Widget _buildDesktopConnectionView({
     required VpnRuntimeSnapshot state,
     required bool isBusy,
@@ -2292,7 +2607,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                               (!_switchingServer &&
                                   !_pinging &&
                                   canConnect &&
-                                  _selectedProfile != null)),
+                                  (isRunning || _selectedProfile != null))),
                       onPressed: _toggleConnection,
                       size: 152,
                     ),
@@ -2310,6 +2625,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                     const SizedBox(height: 8),
                     _desktopSelectedProfileName(theme),
                     if (isRunning) _connectionCheckButton(),
+                    if (isRunning && _hasPendingConnectionSettings)
+                      _pendingSettingsNotice(theme),
                   ],
                 ),
               ),
@@ -2323,10 +2640,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
               child: ConstrainedBox(
                 constraints: BoxConstraints(minHeight: constraints.maxHeight),
                 child: _buildSelectedSubscriptionPanel(
-                  canRefresh: state.phase == VpnRuntimePhase.disconnected &&
-                      !_switchingServer &&
-                      !_refreshingSubscriptions &&
-                      !_loadingExternal,
+                  canRefresh: _canRefreshSubscriptions,
                   configurationsEnabled:
                       !isBusy && !_switchingServer && !_pinging,
                   isRunning: isRunning,
@@ -2346,6 +2660,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     }
     final colors = Theme.of(context).colorScheme;
     final canChangeMode = _connectionSettingsLoaded &&
+        !_savingConnectionSettings &&
         !_switchingServer &&
         _runtime.snapshot.phase != VpnRuntimePhase.starting &&
         _runtime.snapshot.phase != VpnRuntimePhase.stopping;
@@ -2428,7 +2743,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   }
 
   Widget _desktopSelectedProfileName(ThemeData theme) {
-    final profileName = _selectedProfile?.name;
+    final profileName = _unidentifiedBackgroundSession
+        ? 'Фоновое подключение'
+        : _selectedProfile?.name;
     if (profileName == null) {
       return Text(
         'Нет выбранной конфигурации',
@@ -2472,7 +2789,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   String _connectionHeadline(VpnRuntimeSnapshot state) {
     if (_choosingFastest) return 'Выбираем быстрый сервер…';
     if (_recovery.pending || _recoveringConnection) return 'Переподключение…';
-    if (_restartingForSettings || _switchingServer) return 'Подключается';
+    if (_switchingServer) return 'Подключается';
     return switch (state.phase) {
       VpnRuntimePhase.starting => 'Подключается',
       VpnRuntimePhase.stopping => 'Отключается',
@@ -2506,7 +2823,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                           (!_switchingServer &&
                               !_pinging &&
                               canConnect &&
-                              _selectedProfile != null)),
+                              (isRunning || _selectedProfile != null))),
                   onPressed: _toggleConnection,
                 ),
                 const SizedBox(height: 12),
@@ -2526,15 +2843,14 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                 const SizedBox(height: 8),
                 _desktopSelectedProfileName(theme),
                 if (isRunning) _connectionCheckButton(),
+                if (isRunning && _hasPendingConnectionSettings)
+                  _pendingSettingsNotice(theme),
               ],
             ),
           ),
           const SizedBox(height: 12),
           _buildSelectedSubscriptionPanel(
-            canRefresh: state.phase == VpnRuntimePhase.disconnected &&
-                !_switchingServer &&
-                !_refreshingSubscriptions &&
-                !_loadingExternal,
+            canRefresh: _canRefreshSubscriptions,
             configurationsEnabled: !isBusy && !_switchingServer && !_pinging,
             isRunning: isRunning,
           ),
@@ -2731,10 +3047,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
             child: _ServerOption(
               profile: profiles[i],
               selected: identical(profiles[i], _selectedProfile),
-              connected: isRunning && identical(profiles[i], _selectedProfile),
+              connected: isRunning && !_unidentifiedBackgroundSession &&
+                  identical(profiles[i], _selectedProfile),
               pingMs: _pingResults[profiles[i]],
               pinging: _pingingProfiles.contains(profiles[i]),
-              pingModeLabel: _profilePingModeLabel(_profilePingMode),
+              pingModeLabel: _profilePingModeLabel(_effectivePreferences.pingMode),
               enabled: enabled,
               favorite: _isFavorite(profiles[i]),
               favoriteEnabled: favoriteEnabled,
@@ -2857,7 +3174,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     required bool desktop,
   }) {
     final sets = _subscriptionSets();
-    final canModify = canUpdate && !_loadingExternal && _externalStoreLoaded;
+    final canModify = _canModifySubscriptions;
     return ListView(
       padding: EdgeInsets.fromLTRB(
           desktop ? 0 : 10, 0, desktop ? 0 : 10, desktop ? 24 : 72),
@@ -3025,7 +3342,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                 IconButton(
                   tooltip: _pingingAll
                       ? 'Проверяем все подключения…'
-                      : 'Проверить все серверы (${_profilePingModeLabel(_profilePingMode)})',
+                      : 'Проверить все серверы (${_profilePingModeLabel(_effectivePreferences.pingMode)})',
                   visualDensity: VisualDensity.compact,
                   constraints:
                       const BoxConstraints.tightFor(width: 36, height: 36),
@@ -3115,6 +3432,17 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
               _subscriptionMetadataLines(
                 metadata,
                 isPrimarySubscription: _activeSubscriptionKey == 'oksana',
+              ),
+            ],
+            if (isRunning &&
+                !_unidentifiedBackgroundSession &&
+                _selectedProfile != null &&
+                !(_subscriptionSets()[_activeSubscriptionKey]
+                        ?.contains(_selectedProfile) ?? false)) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Текущая конфигурация сохранена до переподключения.',
+                style: theme.textTheme.bodySmall,
               ),
             ],
             if (_subscriptionError != null) ...[
@@ -3239,8 +3567,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     final used = uploaded + downloaded;
     final limit = metadata.totalBytes;
     final hasLimit = limit != null && limit > 0;
-    final limitLabel = hasLimit ? _formatBytes(limit!) : '∞';
-    final ratio = hasLimit ? (used / limit!).clamp(0.0, 1.0).toDouble() : 0.0;
+    final limitLabel = hasLimit ? _formatBytes(limit) : '∞';
+    final ratio = hasLimit ? (used / limit).clamp(0.0, 1.0).toDouble() : 0.0;
 
     return Tooltip(
       message:
@@ -3354,8 +3682,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   }
 
   Future<void> _editFallback(String primary) async {
-    if (ProfileImportParser.isLocalSource(primary) ||
-        SubscriptionStore.isManagedFree(primary)) return;
+    if (!_canModifySubscriptions ||
+        ProfileImportParser.isLocalSource(primary) ||
+        SubscriptionStore.isManagedFree(primary)) {
+      return;
+    }
     final controller =
         TextEditingController(text: _fallbackUrls[primary] ?? '');
     String? error;
@@ -3397,14 +3728,21 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                   ],
                 )));
     controller.dispose();
-    if (!mounted || result == null) return;
+    if (!mounted ||
+        result == null ||
+        !_canModifySubscriptions ||
+        !_externalUrls.contains(primary)) {
+      return;
+    }
     final next = Map<String, String>.of(_fallbackUrls);
     if (result.isEmpty) {
       next.remove(primary);
     } else {
       next[primary] = result;
     }
+    setState(() => _loadingExternal = true);
     try {
+      await _invalidateAndroidQuickConnect();
       await _fallbackStore.save(next);
       if (mounted)
         setState(() {
@@ -3415,6 +3753,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
         });
     } catch (_) {
       _showMessage('Не удалось сохранить резервную ссылку.');
+    } finally {
+      if (mounted) setState(() => _loadingExternal = false);
     }
   }
 
@@ -3526,6 +3866,13 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     final isActive = account?.hasActiveAccess ??
         (expiry != null && expiry.isAfter(DateTime.now()));
     final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final activeStatusColor = dark
+        ? const Color(0xFF86EFAC)
+        : const Color(0xFF166534);
+    final activeStatusBackground = dark
+        ? const Color(0xFF17362B)
+        : const Color(0xFFDCFCE7);
 
     return ListView(
       padding: EdgeInsets.fromLTRB(
@@ -3591,7 +3938,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: isActive
-                            ? colors.primaryContainer
+                            ? activeStatusBackground
                             : colors.errorContainer,
                         borderRadius: BorderRadius.circular(12),
                       ),
@@ -3602,7 +3949,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                                 ? Icons.check_circle_rounded
                                 : Icons.error_outline_rounded,
                             color: isActive
-                                ? colors.onPrimaryContainer
+                                ? activeStatusColor
                                 : colors.onErrorContainer,
                           ),
                           const SizedBox(width: 10),
@@ -3616,7 +3963,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                                       : 'Подписка не активна',
                                   style: theme.textTheme.titleSmall?.copyWith(
                                     color: isActive
-                                        ? colors.onPrimaryContainer
+                                        ? activeStatusColor
                                         : colors.onErrorContainer,
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -3629,7 +3976,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                                       : '${isActive ? 'Действует до' : 'Дата окончания'} ${_formatAccountDate(expiry)}',
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: isActive
-                                        ? colors.onPrimaryContainer
+                                        ? activeStatusColor
                                         : colors.onErrorContainer,
                                   ),
                                 ),
@@ -3654,14 +4001,6 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                             'Скидка',
                             '${_formatNumber(account.totalDiscountPercent)}%',
                           ),
-                          if (account.hasMoneyForNextSubscriptionMonth != null)
-                            (
-                              Icons.event_available_rounded,
-                              'На следующее продление',
-                              account.hasMoneyForNextSubscriptionMonth!
-                                  ? 'Хватит средств'
-                                  : 'Может не хватить',
-                            ),
                         ];
                         return Wrap(
                           spacing: 8,

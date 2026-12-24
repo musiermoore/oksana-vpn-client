@@ -1,6 +1,6 @@
 # macOS TUN runtime
 
-The first implementation targets macOS ARM64. It runs the bundled Xray binary as a root LaunchDaemon so the user does not need to enter a password for every VPN session. It does not use Apple's Network Extension and does not require the paid Developer Program or Network Extension entitlements.
+The macOS implementation targets Apple Silicon (ARM64). It runs the bundled Xray binary as a root LaunchDaemon so the user does not need to enter a password for every VPN session. It does not use Apple's Network Extension and does not require the paid Developer Program or Network Extension entitlements.
 
 ## Build prerequisites
 
@@ -11,11 +11,7 @@ The `Package VPN helper` build phase compiles `app/macos/PrivilegedHelper/main.s
 
 ## First use
 
-For an unnotarized private build, the recipient can clear the quarantine attribute and open the downloaded app with one Terminal command (adjust the app path if it was saved elsewhere):
-
-```sh
-xattr -dr com.apple.quarantine "$HOME/Downloads/Oksana VPN Client.app" && open "$HOME/Downloads/Oksana VPN Client.app"
-```
+An ad-hoc private build is not notarized. The recipient should verify its provenance and integrity, then review macOS security prompts explicitly for that trusted file. Do not automatically remove quarantine or bypass Gatekeeper. Public distribution requires properly signed/notarized artifacts.
 
 When the user first turns on TUN, the app opens one standard macOS administrator authorization prompt. After approval, the bundled installer:
 
@@ -38,7 +34,7 @@ The helper waits for Xray to create a new `utun` interface before it reports the
 - This implementation directly changes macOS routes and DNS. Apple's Network Extension is the normal system VPN API; direct route management is a deliberate private-distribution trade-off.
 - Runtime readiness checks verify that Xray remains alive and creates a new `utun` interface. They do not prove that every route is correct or that no traffic leaks.
 - A live smoke test is still required for end-to-end traffic, DNS behavior, sleep/wake, app termination, helper restart, and recovery after forced Xray termination. The LaunchDaemon and route cleanup behavior must be confirmed on the actual target Mac.
-- The UI app may quit while the system LaunchDaemon and VPN remain active. Disconnect from inside the app before quitting.
+- Closing the window hides the client to the menu bar; the single UI instance and native VPN remain active. Reopening raises the existing window; its normal frame is restored on a new launch. The app gates normal explicit Quit on confirmed disconnection after opening the VPN screen. If the UI is forcibly terminated, the LaunchDaemon/tunnel may outlive it. Disconnect through Oksana before Quit and test the behavior on a real Mac.
 - The macOS helper targets ARM64 only. Windows x64 and Android use separate native runtimes; Linux is not supported.
 
 Reference: [Xray-core TUN inbound documentation](https://github.com/XTLS/Xray-core/blob/main/proxy/tun/README.md).
