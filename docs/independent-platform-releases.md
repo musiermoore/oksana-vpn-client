@@ -28,7 +28,7 @@ gh workflow run build-client-update.yml --ref main -f platform=windows -f publis
 # git tag windows-vX.Y.Z && git push origin refs/tags/windows-vX.Y.Z
 ```
 
-Tag references must match the source semantic version exactly and point to a main-history commit. Never reuse a published tag for a different source or artifact. Android uses the existing trusted release certificate; Windows unsigned manual artifacts have no update endpoint, publisher pin or manifest, and cannot change a previous signed Windows feed entry. Selecting signed never falls back to unsigned on a signing failure. Users need one manual signed upgrade to establish the trusted Windows publisher pin. macOS remains local-only.
+Tag references must match the source semantic version exactly and point to a main-history commit. Never reuse a published tag for a different source or artifact. Android uses the existing trusted release certificate; Windows unsigned bootstrap artifacts have no Authenticode update endpoint or publisher certificate pin, and cannot change a previous signed Windows feed entry. The publisher instead attaches a version-specific Ed25519-signed `windows-update.json` using the application update key; clients containing that pin can authenticate and install the exact package. The public table still labels direct downloads as unsigned/manual. Selecting signed never falls back to unsigned on a signing failure. Users need one manual signed upgrade to establish the trusted Windows publisher pin. macOS remains local-only.
 
 ## Compatibility and stable feed
 
@@ -40,7 +40,7 @@ New Android/Windows builds embed the official fixed feed:
 https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/manifest.json
 ```
 
-The client trusts cross-origin GitHub release assets only for this exact public repository/branch/path. Android entries still require `vX.Y.Z`; Windows entries require `windows-vX.Y.Z`. Artifact URLs cannot use Latest, different repositories, credentials, query strings, or arbitrary CDN links. GitHub's existing narrow signed CDN redirect handling remains. APK and Authenticode validation, exact package/product version and pinned Windows publisher checks are unchanged. Mac is deliberately manual only in this feed.
+The client trusts cross-origin GitHub release assets only for this exact public repository/branch/path. Android entries still require `vX.Y.Z`; Windows entries require `windows-vX.Y.Z`. Artifact URLs cannot use Latest, different repositories, credentials, query strings, or arbitrary CDN links. GitHub's existing narrow signed CDN redirect handling remains. APK and Authenticode validation, exact package/product version and pinned Windows publisher checks are unchanged. Mac is not advertised in this Android/Windows JSON feed; Sparkle uses a separate signed appcast.
 
 The first successful eligible platform release initializes `update-feed` using the pinned SHA256-verified Android 0.2.1 manifest already published. No feed branch or release is created merely by deploying this code. Publication is serialized; with all selected, both builders must succeed first. The tag reservation job creates missing immutable refs via the GitHub REST API before the lengthy builds, using only the standard token with contents-write. The publisher requires those exact tags, creates draft releases, and checks uploaded hashes/sizes. This avoids the workflow-permission error if main changes during compilation. If a builder fails, the reserved tags are not published releases; rerun failed jobs on the same source without moving tags. If tag reservation itself fails due to a concurrent workflow change, dispatch again from current main only if no version tag has been created, or have a trusted maintainer reserve the missing tag at the original run SHA. Then the release is made public (Android Latest or Windows explicitly not Latest). Finally the new feed is one normal forward-only Git commit, not a mutable release asset overwritten in place. The other platform's existing entry is preserved exactly. Versions cannot decrease or replace a same-version entry with different bytes. If another writer races or publication fails, the previous feed remains intact; rerun **only the failed publication job**, which reuses the already built artifact. A published release can resume feed synchronization only if its exact original asset names, sizes and digests match. Never force-push the feed branch or overwrite a partially uploaded draft; inspect drafts manually. The workflow uses contents-write only in tag reservation and publication, with the signing secrets confined to their builder.
 
@@ -48,19 +48,19 @@ This means Android and Windows can ship in any order; Android legacy upgrades wo
 
 ## macOS (local only)
 
-There is no hosted macOS CI job. Continue building on an Apple Silicon Mac with the existing documented build scripts and verified local DMG; `OKSANA_UPDATE_MANIFEST_URL=''` keeps manual installs out of automatic updates. Upload a separately reviewed local artifact via **`macos-vX.Y.Z`**, explicitly **not Latest** (and never include it in `update-feed`). Ensure the source tag matches the app version and build, and the release notes accurately say whether notarization or signing was performed. To include the verified local DMG in the permanent downloads catalog, generate a small manual-only descriptor on the Mac after building (it rechecks actual image version, ARM64 contents, code signature and SHA-256):
+There is no hosted macOS CI job. Continue building on an Apple Silicon Mac with the existing documented build scripts and verified local DMG; `OKSANA_UPDATE_MANIFEST_URL=''` keeps manual installs out of automatic updates. Upload a separately reviewed local artifact via **`macos-vX.Y.Z`**, explicitly **not Latest** (and never include macOS in the Android/Windows `manifest.json`; the signed Sparkle appcast is separate). Ensure the source tag matches the app version and build, and the release notes accurately say whether notarization or signing was performed. To include the verified local DMG in the permanent downloads catalog, generate a small manual-only descriptor on the Mac after building (it rechecks actual image version, ARM64 contents, code signature and SHA-256):
 
 ```sh
 bash scripts/prepare-macos-download.sh build/release/oksana-vpn-macos-arm64.dmg
 ```
 
-Attach both DMG and `macos-download.json` to the version-specific release. The descriptor is catalog metadata, not an update manifest. For example after explicit owner approval:
+Attach the DMG, `macos-download.json`, and (for Sparkle-enabled builds) `macos-appcast.xml` to the version-specific release. The descriptor is catalog metadata, not an update manifest. For example after explicit owner approval:
 
 ```sh
-# gh release create macos-v0.2.2 --verify-tag --latest=false --title 'Oksana VPN macOS 0.2.2' --notes 'Manual ARM64 distribution; ad-hoc signed, not notarized.' build/release/oksana-vpn-macos-arm64.dmg build/release/macos-download.json
+# gh release create macos-v0.2.2 --verify-tag --latest=false --title 'Oksana VPN macOS 0.2.2' --notes 'Manual ARM64 distribution; ad-hoc signed, not notarized.' build/release/oksana-vpn-macos-arm64.dmg build/release/macos-download.json build/release/macos-appcast.xml
 ```
 
-Do not use the example until the source tag exists and the actual local DMG passes verification. The local packaging script is authoritative for the actual filename. Automatic macOS feed integration would require a separately reviewed publisher verification policy before enabling it.
+Do not use the example until the source tag exists and the actual local DMG passes verification. The local packaging script is authoritative for the actual filename. The signed Sparkle feed uses a separate local Keychain key and a signed appcast; previous manual releases without an appcast remain manual.
 
 ## Permanent public download page
 
@@ -71,3 +71,9 @@ The publication job refreshes the page once after successfully publishing the se
 ## Exact-version download pages
 
 Each published plain Android `vX.Y.Z` release doubles as the page for that exact source version. Catalog refresh adds an idempotent managed table linking verified Android, Windows and macOS installers **with that same version** (when published). It retains original release notes and all installer/manifest assets; Windows/macOS files remain in their own platform releases. If the platforms ship different versions, the common `latest` page shows the newest of each platform, while an exact-version page omits unavailable matching platforms. The Android legacy Latest pointer and Android manifest bytes are verified unchanged. Do not create empty placeholder plain tags, copy installers across releases, or move published tags.
+
+The desktop manual discovery UI reads the existing public catalog's verified JSON block through the fixed official GitHub release API. This does not add unsigned Windows or ad-hoc macOS to the Authenticode/Android automatic update feed. Windows clients with a verified Ed25519 descriptor may use the normal in-app handoff; otherwise the Windows catalog path is manual. Sparkle has its own signed macOS feed; the catalog fallback opens a DMG for manual installation. See [app updates](app-updates.md).
+
+## Sparkle publication from the Mac
+
+For Sparkle-enabled builds, the DMG packaging script now runs `prepare-macos-download.sh`, which validates the package, writes `macos-download.json` and signs `macos-appcast.xml` using the owner’s separate Sparkle Keychain account `ru.oksana1984.oksanaVpnDesktop.sparkle`. Tools and framework are pinned to 2.11.1. Keep this private key in the Mac Keychain; never export or upload it to GitHub. The open key is pinned in Info.plist. On a Mac without the matching key, do not create a replacement key for an existing release; use the signing Mac. Upload all three files to the exact new `macos-vX.Y.Z` release, explicitly not GitHub Latest. Catalog refresh validates the signed appcast against the pinned key, exact release URL/version/build/size/SHA-256, rejects downgrade/same-version changes and advances only `update-feed/macos-appcast.xml`. Android's legacy manifest and the Android/Windows update feed stay untouched. If a macOS release has no signed appcast, it stays manual-only.

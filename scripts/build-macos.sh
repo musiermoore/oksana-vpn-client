@@ -84,4 +84,9 @@ for image in plistlib.loads(sys.stdin.buffer.read()).get("images", []):
     exit 1
   fi
   printf 'DMG ready: %s\n' "$output"
+  # Future Sparkle-enabled releases require both the verified descriptor and
+  # the signed appcast. Package and sign them together on the owner's Mac.
+  if [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]]; then
+    bash scripts/prepare-macos-download.sh "$output"
+  fi
 fi

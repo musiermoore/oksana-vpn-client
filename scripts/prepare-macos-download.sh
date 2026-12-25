@@ -19,3 +19,12 @@ meta={'schema':1,'version':sys.argv[2],'build':int(sys.argv[3]),'arch':'arm64','
 output=p.with_name('macos-download.json'); output.write_text(json.dumps(meta,indent=2)+'\n')
 print('Manual download metadata:',output)
 PY
+
+# Only a bundle actually containing Sparkle may advertise an automatic update.
+if /usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' "$mount/Oksana VPN Client.app/Contents/Info.plist" >/dev/null 2>&1; then
+  test -d "$mount/Oksana VPN Client.app/Contents/Frameworks/Sparkle.framework"
+  bash scripts/setup-sparkle-tools.sh >/dev/null
+  python3 scripts/macos_appcast.py "$path" "$(dirname "$path")/macos-download.json"
+else
+  echo "Legacy manual-only DMG; no Sparkle appcast was generated."
+fi

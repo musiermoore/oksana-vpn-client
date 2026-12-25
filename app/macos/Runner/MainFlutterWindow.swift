@@ -20,6 +20,12 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       binaryMessenger: flutterViewController.engine.binaryMessenger
     )
     (NSApplication.shared.delegate as? AppDelegate)?.registerDeepLinkChannel(deepLinkChannel)
+    let sparkleChannel = FlutterMethodChannel(
+      name: "oksanavpn/sparkle",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    (NSApplication.shared.delegate as? AppDelegate)?.registerSparkleChannel(sparkleChannel)
+
 
     quickActions = MacSystemQuickActions(
       window: self,

@@ -43,5 +43,21 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/macos-appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>grjdXdEyJaHNrHrbVp13PTiz5HGzGAS8VmgzlPvHCBI=</string>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUAllowsAutomaticUpdates</key>
+	<false/>
+	<key>SUAutomaticallyUpdate</key>
+	<false/>
+	<key>SUSendsSystemProfile</key>
+	<false/>
+	<key>SUAllowsPackageUpdates</key>
+	<false/>
 </dict>
 </plist>

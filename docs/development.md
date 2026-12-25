@@ -22,6 +22,8 @@ flutter run -d macos
 
 После переноса старые локальные сборки и кэши в `build/` не удаляются. Новые Flutter-сборки создаются в `app/build/`; готовые release-образы и установщики сохраняются в корневом `build/release/`. `--package-only` сначала ищет новую сборку в `app/build/`, а при её отсутствии может упаковать прежнюю `build/macos/.../Oksana VPN Client.app` после проверки версии.
 
+Для Sparkle-enabled релизов `OKSANA_BUILD_UPDATE_DMG=1 bash scripts/build-macos.sh` также создаёт проверенные `macos-download.json` и подписанный `macos-appcast.xml` в `build/release/`. Для подписи используется отдельный ключ в локальной Keychain; сборку на другом Mac без этого ключа не выдавайте за автоматически обновляемый релиз. Подробнее: [публикация платформенных релизов](independent-platform-releases.md#sparkle-publication-from-the-mac).
+
 Результат сборки: `app/build/macos/Build/Products/Release/Oksana VPN Client.app` (для release; `Debug` для dev). При установке новой версии не оставляйте рядом старую `oksana_vpn_desktop.app` или `Oksana VPN.app`: Bundle ID не изменился, и две копии могут конфликтовать при открытии входа через Telegram.
 
 Xcode включает Xray, geodata и helper в приложение. Для нестандартных расположений задайте `XRAY_EXECUTABLE` и `XRAY_ASSET_DIR`; для локального proxy runtime также доступен Dart define `XRAY_EXECUTABLE`. Helper API сейчас v4, с проверяемым манифестом пакета. После изменения Swift/helper нужен полный перезапуск сборки, не Hot Reload. При необходимости клиент предложит штатное системное обновление helper. Не заменяйте установленный root helper вручную.

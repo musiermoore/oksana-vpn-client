@@ -1,6 +1,7 @@
 import Cocoa
 import Darwin
 import FlutterMacOS
+import Sparkle
 import UniformTypeIdentifiers
 import Vision
 
@@ -80,7 +81,148 @@ private enum MacApplicationInstance {
   }
 }
 
-class AppDelegate: FlutterAppDelegate {
+class AppDelegate: FlutterAppDelegate, SPUUpdaterDelegate {
+  private enum SparkleGate { case idle, waiting, allowed, denied }
+  private var sparkleGate = SparkleGate.idle
+  private var sparkleInstallIntent = false
+  private var sparkleTransportFailure = false
+  private var sparkleRetriedWithoutVPN = false
+  private var sparkleChannel: FlutterMethodChannel?
+  private var sparkleController: SPUStandardUpdaterController?
+
+  override func applicationDidFinishLaunching(_ notification: Notification) {
+    super.applicationDidFinishLaunching(notification)
+    #if !DEBUG
+    // Flutter schedules the same throttled checks as the other platforms.
+    // Sparkle handles the signed feed, download, extraction and relaunch.
+    sparkleController = SPUStandardUpdaterController(
+      startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+    #endif
+  }
+
+  func registerSparkleChannel(_ channel: FlutterMethodChannel) {
+    sparkleChannel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let controller = self?.sparkleController else {
+        result(false)
+        return
+      }
+      switch call.method {
+      case "check":
+        if !controller.updater.sessionInProgress { self?.sparkleRetriedWithoutVPN = false }
+        controller.checkForUpdates(nil)
+        result(true)
+      case "checkInBackground":
+        if !controller.updater.sessionInProgress {
+          self?.sparkleRetriedWithoutVPN = false
+          controller.updater.checkForUpdatesInBackground()
+        }
+        result(true)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice,
+               forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState) {
+    if choice == .install {
+      sparkleInstallIntent = true
+      sparkleChannel?.invokeMethod("beginInstall", arguments: nil)
+    } else if choice == .skip {
+      sparkleInstallIntent = false
+      sparkleChannel?.invokeMethod("endInstall", arguments: nil)
+    }
+  }
+
+  func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
+    // Sparkle calls this before and after its postpone callback. Refuse any
+    // unconsented update or failed preparation, rather than forcing exit.
+    sparkleInstallIntent && sparkleGate != .denied
+  }
+
+  func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
+               untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
+    guard sparkleInstallIntent, let channel = sparkleChannel else {
+      sparkleGate = .denied
+      DispatchQueue.main.async(execute: installHandler)
+      return true
+    }
+    sparkleGate = .waiting
+    channel.invokeMethod("connectionState", arguments: nil) { [weak self] response in
+      guard let self = self else { return }
+      if (response as? String) == "running" {
+        let alert = NSAlert()
+        alert.messageText = "Отключить VPN для обновления?"
+        alert.informativeText = "Обновление загружено. VPN будет отключён перед установкой; трафик других приложений может пойти напрямую."
+        alert.addButton(withTitle: "Отключить и установить")
+        alert.addButton(withTitle: "Отмена")
+        if alert.runModal() != .alertFirstButtonReturn {
+          self.sparkleGate = .denied
+          installHandler() // pinned Sparkle aborts via updaterShouldRelaunchApplication
+          return
+        }
+      }
+      channel.invokeMethod("prepareInstall", arguments: nil) { [weak self] prepared in
+        guard let self = self else { return }
+        self.sparkleGate = (prepared as? Bool == true) ? .allowed : .denied
+        if self.sparkleGate == .denied {
+          (self.mainFlutterWindow as? MainFlutterWindow)?.explainBlockedQuit()
+        }
+        // Re-enter the pinned Sparkle installer. Its delegate gate denies a
+        // failed preparation; no installer proceeds with an unknown VPN state.
+        installHandler()
+      }
+    }
+    return true
+  }
+
+  func updater(_ updater: SPUUpdater, failedToDownloadUpdate item: SUAppcastItem,
+               error: Error) {
+    guard sparkleInstallIntent, !sparkleRetriedWithoutVPN else { return }
+    // Only transport failures qualify. A rejected signature, archive, TLS
+    // certificate, or unrelated installation failure never changes VPN state.
+    var underlying: NSError? = error as NSError
+    for _ in 0..<4 {
+      guard let current = underlying else { break }
+      if current.domain == NSURLErrorDomain &&
+          [NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost,
+           NSURLErrorNetworkConnectionLost, NSURLErrorDNSLookupFailed,
+           NSURLErrorNotConnectedToInternet].contains(current.code) {
+        sparkleTransportFailure = true
+        break
+      }
+      underlying = current.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+  }
+
+  func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck,
+               error: Error?) {
+    let offerRetry = sparkleTransportFailure && !sparkleRetriedWithoutVPN
+    sparkleTransportFailure = false
+    sparkleGate = .idle
+    sparkleInstallIntent = false
+    sparkleChannel?.invokeMethod("endInstall", arguments: nil) { [weak self] _ in
+      guard offerRetry, let self = self, let channel = self.sparkleChannel else { return }
+      channel.invokeMethod("connectionState", arguments: nil) { [weak self] state in
+        guard let self = self, (state as? String) == "running" else { return }
+        let alert = NSAlert()
+        alert.messageText = "Повторить загрузку без VPN?"
+        alert.informativeText = "Загрузка прервалась. Если отключить VPN, трафик других приложений может пойти напрямую."
+        alert.addButton(withTitle: "Отключить и повторить")
+        alert.addButton(withTitle: "Отмена")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        self.sparkleRetriedWithoutVPN = true
+        channel.invokeMethod("prepareInstall", arguments: nil) { [weak self] result in
+          channel.invokeMethod("endInstall", arguments: nil) { _ in
+            guard let self = self, result as? Bool == true else { return }
+            self.sparkleController?.checkForUpdates(nil)
+          }
+        }
+      }
+    }
+  }
+
   private var deepLinkChannel: FlutterMethodChannel?
   private var pendingDeepLinks: [String] = []
   private var deepLinkHandlerReady = false
@@ -217,6 +359,22 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if sparkleInstallIntent {
+      guard sparkleGate == .allowed, let channel = sparkleChannel else {
+        (mainFlutterWindow as? MainFlutterWindow)?.explainBlockedQuit()
+        return .terminateCancel
+      }
+      // The installer normally sends a quit event. Recheck the live Flutter
+      // runtime immediately before letting AppKit terminate, even if the
+      // download already passed the earlier delegate callback.
+      channel.invokeMethod("prepareInstall", arguments: nil) { [weak self] prepared in
+        let allowed = prepared as? Bool == true
+        if allowed { (self?.mainFlutterWindow as? MainFlutterWindow)?.saveNormalFrame() }
+        else { self?.sparkleGate = .denied }
+        sender.reply(toApplicationShouldTerminate: allowed)
+      }
+      return .terminateLater
+    }
     if let window = mainFlutterWindow as? MainFlutterWindow {
       guard window.canQuitFromMenu else {
         window.explainBlockedQuit()

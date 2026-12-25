@@ -32,6 +32,7 @@ class OksanaVpnApp extends StatefulWidget {
 
 class _OksanaVpnAppState extends State<OksanaVpnApp> {
   static const _deepLinkChannel = MethodChannel('oksanavpn/deep_links');
+  static const _sparkleChannel = MethodChannel('oksanavpn/sparkle');
   static const _windowsThemeChannel = MethodChannel('oksanavpn/vpn_runtime');
   final _navigatorKey = GlobalKey<NavigatorState>();
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -49,7 +50,26 @@ class _OksanaVpnAppState extends State<OksanaVpnApp> {
     super.initState();
     // Login has no live runtime status; never install while state is unknown.
     AppUpdateService.instance.installAllowed = () => false;
+    AppUpdateService.instance.downloadAllowed = () => false;
     _deepLinkChannel.setMethodCallHandler(_handleNativeCall);
+    if (Platform.isMacOS) {
+      _sparkleChannel.setMethodCallHandler((call) async {
+        final updater = AppUpdateService.instance;
+        switch (call.method) {
+          case 'connectionState':
+            return updater.sparkleConnectionState;
+          case 'beginInstall':
+            return updater.beginSparkleInstallation();
+          case 'prepareInstall':
+            return updater.prepareSparkleHandoff();
+          case 'endInstall':
+            await updater.finishSparkleInstallation();
+            return null;
+          default:
+            throw MissingPluginException();
+        }
+      });
+    }
     if (Platform.isWindows) {
       _windowsSystemBrightness =
           WidgetsBinding.instance.platformDispatcher.platformBrightness;
@@ -125,6 +145,7 @@ class _OksanaVpnAppState extends State<OksanaVpnApp> {
   @override
   void dispose() {
     _deepLinkChannel.setMethodCallHandler(null);
+    if (Platform.isMacOS) _sparkleChannel.setMethodCallHandler(null);
     if (Platform.isWindows) {
       _windowsThemeChannel.setMethodCallHandler(null);
     }

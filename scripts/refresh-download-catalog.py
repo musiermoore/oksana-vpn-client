@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Maintain the public stable download index and exact-version release notes. Never upload installers or update feeds."""
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -132,7 +133,7 @@ def choose(candidates, previous=()):
 
 def download_table(rows):
     names={'android':'Android 8+ (ARM64 / ARM32 / x86_64)','windows':'Windows x64','macos':'macOS Apple Silicon (ARM64)'}
-    descriptions={'signed':'Подписан; обновление поддерживается','unsigned-manual':'**Без подписи. Только ручная установка**','macos-manual':'Ad-hoc; не нотарифицирован. Ручная установка'}
+    descriptions={'signed':'Подписан; обновление поддерживается','unsigned-manual':'**Без подписи Windows. Ручная установка с сайта**','macos-manual':'Ad-hoc; не нотарифицирован. Ручная установка'}
     lines=['| Платформа | Версия | Размер | Скачать | Подпись / установка |','| --- | --- | ---: | --- | --- |']
     for r in rows:
         lines.append(f"| {names[r['platform']]} | {r['version']} | {r['size']/1024/1024:.1f} МиБ | [Скачать]({r['url']}) | {descriptions[r['mode']]} |")
@@ -268,6 +269,51 @@ def repair_legacy_pointer():
     return pointer
 
 
+def refresh_macos_appcast(releases, selected):
+    """Advance the separately signed Sparkle feed without changing Android metadata."""
+    from macos_appcast import FEED_NAME, public_key, validate_appcast
+    mac=next((row for row in selected if row['platform']=='macos'),None)
+    if not mac: return
+    release=next(r for r in releases if r['tag_name']==mac['tag'])
+    asset=asset_metadata(release,FEED_NAME)
+    if not asset:
+        print('Newest macOS release is manual-only; no Sparkle feed change.')
+        return
+    if asset['size']>65536: raise ValueError('Sparkle appcast too large')
+    data=gh('release','download',release['tag_name'],'--repo',REPO,
+            '--pattern',FEED_NAME,'--output','-')
+    if len(data)!=asset['size'] or hashlib.sha256(data).hexdigest()!=asset['sha256']:
+        raise ValueError('Sparkle appcast asset metadata mismatch')
+    key=public_key()
+    row=validate_appcast(data,key,mac)
+    endpoint=f'repos/{REPO}/contents/{FEED_NAME}'
+    try:
+        previous=api(endpoint+'?ref=update-feed')
+    except subprocess.CalledProcessError as error:
+        if b'HTTP 404' not in (error.stderr or b''): raise
+        # Require the established feed branch; never create it from here.
+        api(f'repos/{REPO}/git/ref/heads/update-feed')
+        previous=None
+    if previous is not None:
+        old=base64.b64decode(previous['content'])
+        prior=validate_appcast(old,key)
+        if parts(row['version'])<parts(prior['version']):
+            raise ValueError('Sparkle feed would downgrade')
+        if row['version']==prior['version']:
+            if old!=data: raise ValueError('Cannot change a published Sparkle appcast version')
+            print('Sparkle feed already current.')
+            return
+    request={'branch':'update-feed','message':f"Publish signed macOS appcast {row['version']}",
+             'content':base64.b64encode(data).decode()}
+    if previous is not None: request['sha']=previous['sha']
+    subprocess.check_output(['gh','api','--method','PUT',endpoint,'--input','-'],
+                            input=json.dumps(request).encode(),stderr=subprocess.PIPE)
+    uploaded=api(endpoint+'?ref=update-feed')
+    if base64.b64decode(uploaded['content'])!=data:
+        raise ValueError('Sparkle feed publication verification failed')
+    print(f"Published signed Sparkle appcast for macOS {row['version']}")
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--apply',action='store_true',help='Create or edit public download page')
@@ -298,6 +344,7 @@ def main():
     if page.get('draft') or page.get('assets') or previous_rows(page['body'])!=rows or repair_legacy_pointer()!=pointer:
         raise ValueError('Catalog publication or unchanged legacy Latest verification failed')
     refresh_version_pages(releases,candidates,pointer)
+    refresh_macos_appcast(releases,rows)
     print(f'Published {BASE}/tag/latest; GitHub Latest preserved: {pointer[0]}')
     print('Linked:', ', '.join(f"{r['platform']} {r['version']} ({r['mode']})" for r in rows))
 
