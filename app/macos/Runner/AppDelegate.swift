@@ -15,8 +15,8 @@ private enum OksanaApplication {
       defer { Darwin.close(descriptor) }
       _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
     case .duplicate:
-      DistributedNotificationCenter.default().post(
-        name: MacApplicationInstance.reopenNotification,
+      DistributedNotificationCenter.default().postNotificationName(
+        MacApplicationInstance.reopenNotification,
         object: nil,
         userInfo: nil,
         deliverImmediately: true
