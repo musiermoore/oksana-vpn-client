@@ -133,6 +133,77 @@ void main() {
     expect(find.text('Из файла'), findsOneWidget);
   });
 
+  test('subscription requests carry the packaged client version', () async {
+    final manifest = await rootBundle.loadString('pubspec.yaml');
+    final version = RegExp(r'^version:[ \t]*(\d+\.\d+\.\d+)', multiLine: true)
+        .firstMatch(manifest)!
+        .group(1)!;
+    final client = _FakeHttpClient([
+      _FakeResponse(200, const {}, vless),
+      _FakeResponse(200, const {}, vless),
+      _FakeResponse(200, const {}, vless),
+      _FakeResponse(302, {'location': 'https://cdn.example.test/sub'}),
+      _FakeResponse(200, const {}, vless),
+    ]);
+    final api = SubscriptionApi(client: client);
+    const uuid = '11111111-2222-3333-4444-555555555555';
+    await api.fetchProfiles(uuid);
+    await api.fetchTrustedMainFallback(
+        Uri.parse('https://connect.oksana1984.ru/backup'), uuid);
+    await api.fetchExternalProfiles(freeSubscriptionUrl);
+    await api.fetchExternalProfiles('https://example.test/sub');
+    expect(client.requests, hasLength(5));
+    for (final request in client.requests) {
+      expect(request.headers.value(HttpHeaders.userAgentHeader),
+          'OksanaVPN-Client/$version');
+    }
+  });
+
+  test('admin metadata headers are decoded with documented semantics',
+      () async {
+    final title = 'Тестовая подписка';
+    final encodedTitle = base64.encode(utf8.encode(title));
+    final client = _FakeHttpClient([
+      _FakeResponse(
+          200,
+          {
+            'profile-title': 'base64:$encodedTitle',
+            'profile-update-interval': '2',
+            'profile-web-page-url': 'https://example.test/site',
+            'announce-url': 'https://t.me/example_news',
+            'bot-url': 'https://t.me/example_bot',
+            'telegram-url': 'https://t.me/ignored_alias',
+            'support-url': 'https://example.test/support',
+            'subscription-userinfo':
+                'upload=100; download=200; total=1000; expire=1900000000',
+            'x-subscription-devices-limit': '5',
+            'x-subscription-devices-used': '2',
+            'x-provider-custom': 'ignored',
+          },
+          vless),
+      _FakeResponse(
+          200, {'profile-telegram-url': 'https://t.me/fallback'}, vless),
+    ]);
+    final api = SubscriptionApi(client: client);
+    final result = await api.fetchExternalProfiles('https://example.test/sub');
+    final metadata = result.metadata;
+    expect(metadata.title, title);
+    expect(metadata.refreshInterval, const Duration(hours: 2));
+    expect(metadata.webPageUrl, 'https://example.test/site');
+    expect(metadata.announceUrl, 'https://t.me/example_news');
+    expect(metadata.telegramUrl, 'https://t.me/example_bot');
+    expect(metadata.supportUrl, 'https://example.test/support');
+    expect(metadata.uploadBytes, 100);
+    expect(metadata.downloadBytes, 200);
+    expect(metadata.totalBytes, 1000);
+    expect(metadata.expiresAt, 1900000000);
+    expect(metadata.devicesLimit, 5);
+    expect(metadata.devicesUsed, 2);
+    final fallback =
+        await api.fetchExternalProfiles('https://example.test/sub');
+    expect(fallback.metadata.telegramUrl, 'https://t.me/fallback');
+  });
+
   test('HTTP denial and transient errors remain distinct without network',
       () async {
     for (final status in [401, 403, 404, 410, 429, 503]) {
@@ -224,11 +295,14 @@ class _FakeHttpClient implements HttpClient {
   _FakeHttpClient(this.responses);
   final List<_FakeResponse> responses;
   final List<Uri> requested = [];
+  final List<_FakeRequest> requests = [];
 
   @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     requested.add(url);
-    return _FakeRequest(responses.removeAt(0));
+    final request = _FakeRequest(responses.removeAt(0));
+    requests.add(request);
+    return request;
   }
 
   @override

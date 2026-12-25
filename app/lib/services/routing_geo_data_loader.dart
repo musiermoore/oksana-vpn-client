@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'app_http_identity.dart';
+
 import '../models/vpn_routing_settings.dart';
 import '../vpn/vpn_runtime.dart';
 
@@ -62,7 +64,8 @@ class RoutingGeoDataLoader {
           await client.getUrl(uri).timeout(const Duration(seconds: 15));
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptHeader, 'application/octet-stream');
-      request.headers.set(HttpHeaders.userAgentHeader, 'OksanaVPN-Desktop');
+      request.headers
+          .set(HttpHeaders.userAgentHeader, await AppHttpIdentity.userAgent);
 
       final response =
           await request.close().timeout(const Duration(seconds: 30));

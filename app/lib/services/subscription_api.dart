@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:io';
 
+import 'app_http_identity.dart';
+
 import '../models/subscription_metadata.dart';
 import 'profile_import_parser.dart';
 
@@ -90,7 +92,8 @@ class SubscriptionApi {
           await _client.getUrl(uri).timeout(const Duration(seconds: 15));
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      request.headers.set(HttpHeaders.userAgentHeader, 'OksanaVPN-Desktop');
+      request.headers
+          .set(HttpHeaders.userAgentHeader, await AppHttpIdentity.userAgent);
 
       final response =
           await request.close().timeout(const Duration(seconds: 30));
@@ -221,7 +224,8 @@ class SubscriptionApi {
       request.followRedirects = false;
       request.headers
           .set(HttpHeaders.acceptHeader, 'application/json, text/plain, */*');
-      request.headers.set(HttpHeaders.userAgentHeader, 'OksanaVPN-Desktop');
+      request.headers
+          .set(HttpHeaders.userAgentHeader, await AppHttpIdentity.userAgent);
       final response =
           await request.close().timeout(const Duration(seconds: 30));
       if (!const {301, 302, 303, 307, 308}.contains(response.statusCode)) {

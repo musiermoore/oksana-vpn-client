@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'app_http_identity.dart';
+
 import '../models/vpn_routing_settings.dart';
 import 'xray_dns_configuration.dart';
 
@@ -44,7 +46,8 @@ class RoutingTemplateImporter {
       request.maxRedirects = 5;
       request.headers
           .set(HttpHeaders.acceptHeader, 'application/json, text/plain, */*');
-      request.headers.set(HttpHeaders.userAgentHeader, 'OksanaVPN-Desktop');
+      request.headers
+          .set(HttpHeaders.userAgentHeader, await AppHttpIdentity.userAgent);
 
       final response =
           await request.close().timeout(const Duration(seconds: 30));
