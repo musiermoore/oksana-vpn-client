@@ -236,6 +236,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(runtime.connected, ['Free slow']);
     expect(AppUpdateService.instance.installAllowed?.call(), isFalse);
+    expect(AppUpdateService.instance.downloadAllowed?.call(), isTrue);
+    expect(AppUpdateService.instance.connectedForUpdate, isTrue);
     expect(runtime.probed, isEmpty);
     runtime.lose();
     await tester.pump();
@@ -301,6 +303,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(runtime.connected.length, count);
     expect(AppUpdateService.instance.installAllowed?.call(), isTrue);
+    expect(AppUpdateService.instance.downloadAllowed?.call(), isTrue);
+    expect(AppUpdateService.instance.connectedForUpdate, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('recovery timer is cancellable and bounded', (tester) async {

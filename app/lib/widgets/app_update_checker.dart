@@ -2,8 +2,24 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/app_update_service.dart';
+
+const _sparkleChannel = MethodChannel('oksanavpn/sparkle');
+
+Future<bool> _checkWithSparkle({bool background = false}) async {
+  if (!AppUpdateService.instance.canUseSparkleRoute) return false;
+  try {
+    return await _sparkleChannel
+            .invokeMethod<bool>(background ? 'checkInBackground' : 'check') ==
+        true;
+  } on MissingPluginException {
+    return false;
+  } on PlatformException {
+    return false;
+  }
+}
 
 /// Place inside MaterialApp.builder with the same navigator key as MaterialApp.
 /// Automatic checks do not download or install anything until confirmed.
@@ -62,10 +78,12 @@ class _AppUpdateCheckerState extends State<AppUpdateChecker>
     _lastCheck = now;
     _checking = true;
     try {
+      final nativeCheck =
+          widget.service == null && await _checkWithSparkle(background: true);
       final target = await _service.currentTarget();
       if (target == null) return;
       final release = await _service.check(target: target);
-      if (!mounted || release == null || _dialogOpen) return;
+      if (!mounted || nativeCheck || release == null || _dialogOpen) return;
       final context = widget.navigatorKey.currentContext;
       if (context == null || !context.mounted) return;
       await showAppUpdateDialog(context,
@@ -120,7 +138,10 @@ class AppUpdateSettingsTile extends StatelessWidget {
         title: const Text('Обновление приложения'),
         subtitle: const Text('Проверить новую версию'),
         trailing: const Icon(Icons.chevron_right),
-        onTap: () => showAppUpdateDialog(context),
+        onTap: () async {
+          if (await _checkWithSparkle()) return;
+          if (context.mounted) await showAppUpdateDialog(context);
+        },
       );
 }
 
@@ -187,7 +208,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
     try {
       await widget.service.install(_release!, _target!, onProgress: (progress) {
         if (mounted) setState(() => _progress = progress);
-      });
+      }, confirmRetryWithoutVpn: _confirmRetryWithoutVpn);
       if (mounted) {
         setState(() => _installing = false);
         Navigator.of(context).pop();
@@ -199,6 +220,63 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
     } finally {
       if (mounted) setState(() => _installing = false);
     }
+  }
+
+  Future<bool> _confirmRetryWithoutVpn() async {
+    if (!mounted) return false;
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Повторить без VPN?'),
+            content: const Text(
+                'Не удалось загрузить обновление через текущее соединение. '
+                'Если отключить VPN, трафик приложений может пойти напрямую.'),
+            actions: [
+              SizedBox(
+                width: double.infinity,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FilledButton(
+                        onPressed: () => Navigator.pop(context, true),
+                        child: const Text('Отключить и повторить')),
+                    const SizedBox(height: 8),
+                    OutlinedButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: const Text('Отмена')),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ) ==
+        true;
+  }
+
+  String _updateExplanation(AppUpdateRelease release) {
+    const connection = 'VPN можно оставить включённым на время загрузки. '
+        'После проверки файла VPN будет отключён перед установкой.';
+    if (release.manualOnly && release.target == 'windows') {
+      return '$connection\n\nУстановщик будет показан в Проводнике. '
+          'Запустите его вручную. Проверка подписи для автоматической установки '
+          'недоступна; не обходите предупреждения Windows, если не доверяете источнику.';
+    }
+    if (release.target == 'macos') {
+      return '$connection\n\nПосле загрузки откроется образ. '
+          'Закройте приложение через «Выйти» и перенесите новую версию в Applications.'
+          ' Образ не нотарифицирован; системные проверки остаются включёнными.';
+    }
+    if (release.publisherSigned) {
+      return '$connection\n\nПодпись обновления Oksana VPN проверена. '
+          'Приложение закроется, обновится и снова откроется. '
+          'Windows может показать предупреждение SmartScreen.';
+    }
+    if (release.target == 'windows') {
+      return '$connection\n\nУстановленное приложение закроется, обновится и снова откроется. '
+          'Для переносной версии откроется обычный установщик.';
+    }
+    return '$connection Подтвердите установку в системном окне Android.';
   }
 
   @override
@@ -232,11 +310,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                       padding: const EdgeInsets.only(top: 12),
                       child: Text(release.notes)),
                 const SizedBox(height: 12),
-                Text(release.target == 'macos'
-                    ? 'Перед обновлением отключите VPN. После загрузки откроется образ для установки.'
-                    : release.target == 'windows'
-                        ? 'Отключите VPN. Установленное приложение закроется, обновится и снова откроется. Для переносной версии откроется обычный установщик.'
-                        : 'Перед обновлением отключите VPN. После загрузки подтвердите установку в системном окне.'),
+                Text(_updateExplanation(release)),
               ],
               if (_installing) ...[
                 const SizedBox(height: 12),
@@ -257,13 +331,31 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
             ],
           )),
           actions: [
-            TextButton(
-                onPressed: _installing ? null : () => Navigator.pop(context),
-                child: Text(release == null ? 'Закрыть' : 'Позже')),
-            if (release != null)
-              FilledButton(
-                  onPressed: _installing ? null : _install,
-                  child: Text(_error == null ? 'Обновить' : 'Повторить')),
+            SizedBox(
+              width: double.infinity,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (release != null) ...[
+                    FilledButton(
+                      onPressed: _installing ? null : _install,
+                      child: Text(_error != null
+                          ? 'Повторить'
+                          : release.manualOnly
+                              ? 'Скачать обновление'
+                              : 'Обновить'),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  OutlinedButton(
+                    onPressed:
+                        _installing ? null : () => Navigator.pop(context),
+                    child: Text(release == null ? 'Закрыть' : 'Позже'),
+                  ),
+                ],
+              ),
+            ),
           ],
         ));
   }

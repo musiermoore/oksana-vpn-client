@@ -3,8 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart' as signing;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
 import 'package:oksana_vpn_desktop/services/app_update_service.dart';
+import 'package:oksana_vpn_desktop/services/windows_update_signing.dart';
 
 const _target =
     AppUpdateTarget('android', 'arm64-v8a', AppReleaseVersion(0, 1, 0, 7));
@@ -34,7 +37,384 @@ Map<String, Object> _asset(
 String _manifest(List<Map<String, Object>> assets) =>
     jsonEncode({'schema': 1, 'releases': assets});
 
+String _manualCatalog(List<Map<String, Object>> rows) => jsonEncode({
+      'tag_name': 'latest',
+      'draft': false,
+      'prerelease': false,
+      'body': '<!-- oksana-download-catalog-v1\n${jsonEncode(rows)}\n-->',
+    });
+
+Map<String, Object> _manualRow(
+    {String platform = 'windows', String version = '0.2.3'}) {
+  final filename = platform == 'windows'
+      ? 'oksana-vpn-windows-x64-UNSIGNED-bootstrap.exe'
+      : 'oksana-vpn-macos-arm64.dmg';
+  final tag = '$platform-v$version';
+  return {
+    'platform': platform,
+    'version': version,
+    'tag': tag,
+    'mode': platform == 'windows' ? 'unsigned-manual' : 'macos-manual',
+    'name': filename,
+    'size': _data.length,
+    'url':
+        'https://github.com/musiermoore/oksana-vpn-client/releases/download/$tag/$filename',
+    'sha256': sha256.convert(_data).toString(),
+  };
+}
+
+class _InstallFlowService extends AppUpdateService {
+  _InstallFlowService(this.log, this.fixture, {this.failure})
+      : super(manifestUrl: _origin.toString());
+  final List<String> log;
+  final File fixture;
+  final AppUpdateException? failure;
+  int attempts = 0;
+
+  @override
+  Future<File> download(AppUpdateRelease release, AppUpdateTarget target,
+      {void Function(double)? onProgress}) async {
+    attempts++;
+    log.add('download');
+    if (attempts == 1 && failure != null) throw failure!;
+    onProgress?.call(1);
+    return fixture;
+  }
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('official desktop catalog offers exact manual packages only', () async {
+    final win = AppUpdateTarget(
+        'windows', 'x64', AppReleaseVersion.fromSemanticVersion('0.2.2'));
+    final mac = AppUpdateTarget(
+        'macos', 'arm64', AppReleaseVersion.fromSemanticVersion('0.2.2'));
+    final rows = [_manualRow(), _manualRow(platform: 'macos')];
+    final windows = selectManualDesktopRelease(_manualCatalog(rows), win)!;
+    final macos = selectManualDesktopRelease(_manualCatalog(rows), mac)!;
+    expect(windows.manualOnly, isTrue);
+    expect(windows.manualMode, 'unsigned-manual');
+    expect(macos.manualMode, 'macos-manual');
+    expect(windows.version.toString(), '0.2.3+2004');
+    expect(matchesOfficialManualRelease(windows, win), isTrue);
+    expect(matchesOfficialManualRelease(windows, mac), isFalse);
+    expect(
+        selectManualDesktopRelease(
+            _manualCatalog([_manualRow(version: '0.2.2')]), win),
+        isNull);
+    for (final bad in [
+      {...rows.first, 'url': 'https://attacker.test/setup.exe'},
+      {...rows.first, 'tag': 'windows-v0.2.4'},
+      {...rows.first, 'mode': 'signed'},
+      {...rows.first, 'size': -1},
+      {...rows.first, 'sha256': 'bad'},
+      {...rows.first, 'url': '${rows.first['url']}?other=1'},
+    ]) {
+      expect(() => selectManualDesktopRelease(_manualCatalog([bad]), win),
+          throwsFormatException);
+    }
+    expect(
+        () => selectManualDesktopRelease(
+            _manualCatalog([rows.first, rows.first]), win),
+        throwsFormatException);
+    expect(selectManualDesktopRelease(_manualCatalog(rows), _target), isNull);
+    final service = AppUpdateService(
+        manifestUrl: '',
+        manualDesktopCatalog: true,
+        clientFactory: () => _Client.chain([
+              _Response(utf8.encode(_manualCatalog(rows))),
+              _Response([], statusCode: 404)
+            ]));
+    expect((await service.check(target: win))!.manualOnly, isTrue);
+  });
+
+  test('Windows descriptor binds exact Ed25519 key and installer metadata',
+      () async {
+    final target = AppUpdateTarget(
+        'windows', 'x64', AppReleaseVersion.fromSemanticVersion('0.2.2'));
+    final catalog = _manualCatalog([_manualRow()]);
+    final release = selectManualDesktopRelease(catalog, target)!;
+    final algorithm = signing.Ed25519();
+    final key = await algorithm.newKeyPairFromSeed(List.generate(32, (i) => i));
+    final pin = base64Encode((await key.extractPublicKey()).bytes);
+    final payload = utf8.encode(jsonEncode(windowsUpdateSignedFields(release)));
+    final signature = await algorithm.sign(
+        [...utf8.encode(windowsUpdateSigningDomain), ...payload],
+        keyPair: key);
+    final envelope = jsonEncode({
+      'schema': 1,
+      'payload': base64Encode(payload),
+      'signature': base64Encode(signature.bytes)
+    });
+    final signed = release.withWindowsUpdateEnvelope(envelope);
+    expect(
+        await matchesWindowsPublisherDescriptor(signed, target, pin), isTrue);
+    expect(signed.manualOnly, isFalse);
+    expect(signed.publisherSigned, isTrue);
+    final proof = await authorizeWindowsUpdateDescriptor(
+        envelope, windowsUpdateSignedFields(release), pin);
+    expect(proof!.matches(release.sha256Digest, release.version.toString()),
+        isTrue);
+    expect(
+        proof.matches(List.filled(64, 'b').join(), release.version.toString()),
+        isFalse);
+    expect(proof.matches(release.sha256Digest, '0.2.1+2002'), isFalse);
+    final metadata = {
+      'signatureStatus': 'NotSigned',
+      'productName': windowsUpdateProductName,
+      'fileDescription': windowsUpdateFileDescription,
+      'originalFilename': windowsUpdateOriginalFilename,
+      'productVersion': release.version.toString(),
+      'installedInPlace': true,
+    };
+    expect(matchesWindowsPublisherInstaller(metadata, signed, target), isTrue);
+    expect(
+        matchesWindowsPublisherInstaller(
+            {...metadata, 'signatureStatus': 'HashMismatch'}, signed, target),
+        isFalse);
+    expect(
+        matchesWindowsPublisherInstaller(
+            {...metadata, 'productVersion': '0.2.1+2002'}, signed, target),
+        isFalse);
+    final wrongKey = await algorithm.newKeyPairFromSeed(List.filled(32, 42));
+    expect(
+        await matchesWindowsPublisherDescriptor(signed, target,
+            base64Encode((await wrongKey.extractPublicKey()).bytes)),
+        isFalse);
+    final modified = release.withWindowsUpdateEnvelope(jsonEncode({
+      'schema': 1,
+      'payload': base64Encode(utf8.encode(jsonEncode(
+          {...windowsUpdateSignedFields(release), 'size': release.size + 1}))),
+      'signature': base64Encode(signature.bytes),
+    }));
+    expect(await matchesWindowsPublisherDescriptor(modified, target, pin),
+        isFalse);
+    final maliciousCatalog = selectManualDesktopRelease(
+        _manualCatalog([
+          {..._manualRow(), 'sha256': List.filled(64, 'a').join()}
+        ]),
+        target)!;
+    expect(
+        await matchesWindowsPublisherDescriptor(
+            maliciousCatalog.withWindowsUpdateEnvelope(envelope), target, pin),
+        isFalse);
+    final fake = _Client.chain(
+        [_Response(utf8.encode(catalog)), _Response(utf8.encode(envelope))]);
+    final service = AppUpdateService(
+        manifestUrl: '',
+        manualDesktopCatalog: true,
+        windowsUpdatePublicKeyLoader: () async => pin,
+        clientFactory: () => fake);
+    final result = await service.check(target: target);
+    expect(result!.publisherSigned, isTrue);
+    expect(fake.urls.last.pathSegments.last, 'windows-update.json');
+    final invalid = AppUpdateService(
+        manifestUrl: '',
+        manualDesktopCatalog: true,
+        windowsUpdatePublicKeyLoader: () async =>
+            base64Encode(List.filled(32, 0)),
+        clientFactory: () => throw StateError('must not download'));
+    await expectLater(
+        invalid.install(signed, target), throwsA(isA<AppUpdateException>()));
+  });
+
+  test('download completes before VPN disconnect and native handoff', () async {
+    final log = <String>[];
+    final dir = await Directory.systemTemp.createTemp('oksana-test-update-');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = await File('${dir.path}/OksanaVPN.apk').writeAsBytes(_data);
+    var connected = true;
+    final service = _InstallFlowService(log, file)
+      ..installAllowed = (() => !connected)
+      ..downloadAllowed = (() => true)
+      ..vpnConnected = (() => connected)
+      ..disconnectForUpdate = () async {
+        log.add('disconnect');
+        connected = false;
+      };
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('oksanavpn/app_updates');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      log.add(call.method);
+      if (call.method == 'prepareInstall') return true;
+      expect(connected, isFalse);
+      return 'installer_opened';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final release =
+        selectAppUpdateRelease(_manifest([_asset()]), _origin, _target)!;
+    await service.install(release, _target);
+    expect(log, ['prepareInstall', 'download', 'disconnect', 'install']);
+    expect(service.updateInProgress, isFalse);
+  });
+
+  test(
+      'network failure retries directly only with consent; integrity never retries',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('oksana-test-retry-');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = await File('${dir.path}/OksanaVPN.apk').writeAsBytes(_data);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('oksanavpn/app_updates');
+    messenger.setMockMethodCallHandler(
+        channel,
+        (call) async =>
+            call.method == 'prepareInstall' ? true : 'installer_opened');
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final release =
+        selectAppUpdateRelease(_manifest([_asset()]), _origin, _target)!;
+    for (final scenario in [
+      (const AppUpdateDownloadException('network'), true),
+      (const AppUpdateDownloadException('network'), false),
+      (const AppUpdateException('checksum'), true),
+    ]) {
+      final log = <String>[];
+      var connected = true;
+      final service = _InstallFlowService(log, file, failure: scenario.$1)
+        ..installAllowed = (() => !connected)
+        ..downloadAllowed = (() => true)
+        ..vpnConnected = (() => connected)
+        ..disconnectForUpdate = () async {
+          log.add('disconnect');
+          connected = false;
+        };
+      final future =
+          service.install(release, _target, confirmRetryWithoutVpn: () async {
+        log.add('confirm');
+        return scenario.$2;
+      });
+      if (scenario.$1 is AppUpdateDownloadException && scenario.$2) {
+        await future;
+        expect(log, ['download', 'confirm', 'disconnect', 'download']);
+      } else {
+        await expectLater(future, throwsA(isA<AppUpdateException>()));
+        expect(
+            log,
+            scenario.$1 is AppUpdateDownloadException
+                ? ['download', 'confirm']
+                : ['download']);
+        expect(connected, isTrue);
+      }
+    }
+  });
+
+  test('download uses the confirmed loopback proxy when supplied', () async {
+    final dir = await Directory.systemTemp.createTemp('oksana-proxy-download-');
+    addTearDown(() => dir.delete(recursive: true));
+    final target = AppUpdateTarget(
+        _target.platform, _target.arch, _target.version,
+        downloadDirectory: dir.path);
+    final release =
+        selectAppUpdateRelease(_manifest([_asset()]), _origin, target)!;
+    final fake = _Client(_Response(_data));
+    final service = AppUpdateService(
+        manifestUrl: _origin.toString(), clientFactory: () => fake);
+    service.networkRoute = () => 'PROXY 127.0.0.1:10809';
+    final file = await service.download(release, target);
+    expect(fake.proxyResolver!(release.url), 'PROXY 127.0.0.1:10809');
+    expect(await file.readAsBytes(), _data);
+  });
+
+  test(
+      'Sparkle gates after download and keeps VPN connected during preparation',
+      () async {
+    final service = AppUpdateService();
+    var connected = true;
+    final states = <String>[];
+    service.installAllowed = () => !connected;
+    service.downloadAllowed = () => true;
+    service.vpnConnected = () => connected;
+    service.disconnectForUpdate = () async {
+      states.add('disconnect');
+      connected = false;
+    };
+    service.onUpdateActivityChanged =
+        (active) async => states.add('lock:$active');
+    expect(await service.beginSparkleInstallation(), isTrue);
+    expect(service.updateInProgress, isTrue);
+    expect(connected, isTrue);
+    expect(await service.prepareSparkleHandoff(), isTrue);
+    expect(await service.prepareSparkleHandoff(), isTrue);
+    expect(states, ['lock:true', 'disconnect']);
+    expect(connected, isFalse);
+    await service.finishSparkleInstallation();
+    expect(states, ['lock:true', 'disconnect', 'lock:false']);
+    expect(service.updateInProgress, isFalse);
+  });
+
+  test('Sparkle cannot terminate with unknown or failed VPN state', () async {
+    final service = AppUpdateService();
+    service.installAllowed = () => false;
+    service.downloadAllowed = () => false;
+    expect(await service.beginSparkleInstallation(), isFalse);
+    expect(await service.prepareSparkleHandoff(), isFalse);
+    service.downloadAllowed = () => true;
+    service.vpnConnected = () => true;
+    service.disconnectForUpdate = () async {};
+    expect(await service.prepareSparkleHandoff(), isFalse);
+    expect(service.updateInProgress, isFalse);
+  });
+
+  test('failed VPN disconnection blocks native handoff', () async {
+    final dir =
+        await Directory.systemTemp.createTemp('oksana-failed-disconnect-');
+    addTearDown(() async {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    });
+    final file = await File('${dir.path}/OksanaVPN.apk').writeAsBytes(_data);
+    final log = <String>[];
+    final service = _InstallFlowService(log, file);
+    service.installAllowed = () => false;
+    service.downloadAllowed = () => true;
+    service.vpnConnected = () => true;
+    service.disconnectForUpdate = () async {
+      log.add('disconnect failed');
+    };
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('oksanavpn/app_updates');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      log.add(call.method);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final release =
+        selectAppUpdateRelease(_manifest([_asset()]), _origin, _target)!;
+    await expectLater(
+        service.install(release, _target), throwsA(isA<AppUpdateException>()));
+    expect(log, ['prepareInstall', 'download', 'disconnect failed']);
+    expect(service.updateInProgress, isFalse);
+  });
+
+  test(
+      'retryable HTTP status is marked as transport failure, invalid redirect is not',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('oksana-transport-');
+    addTearDown(() => dir.delete(recursive: true));
+    final target = AppUpdateTarget(
+        _target.platform, _target.arch, _target.version,
+        downloadDirectory: dir.path);
+    final release =
+        selectAppUpdateRelease(_manifest([_asset()]), _origin, target)!;
+    final unavailable = AppUpdateService(
+        manifestUrl: _origin.toString(),
+        clientFactory: () => _Client(_Response([], statusCode: 503)));
+    await expectLater(unavailable.download(release, target),
+        throwsA(isA<AppUpdateDownloadException>()));
+    final redirect = AppUpdateService(
+        manifestUrl: _origin.toString(),
+        clientFactory: () => _Client(_Response([],
+            statusCode: 302, redirect: 'https://wrong.example.test/file.apk')));
+    await expectLater(
+        redirect.download(release, target),
+        throwsA(isA<AppUpdateException>().having(
+            (e) => e is AppUpdateDownloadException, 'retryable', false)));
+    expect(await dir.list().toList(), isEmpty);
+  });
+
   test(
       'semantic build mapping is monotonic, bounded, and legacy upgrade increases',
       () {
@@ -486,6 +866,9 @@ class _Client extends Fake implements HttpClient {
   Duration? connectionTimeout;
   @override
   bool autoUncompress = true;
+  String Function(Uri)? proxyResolver;
+  @override
+  set findProxy(String Function(Uri)? resolver) => proxyResolver = resolver;
   @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     final index = urls.length;

@@ -24,7 +24,7 @@ case "$PLATFORM" in
       eligible=true
     elif [[ "$WINDOWS_MODE" == unsigned-manual ]]; then
       artifact=oksana-vpn-windows-x64-UNSIGNED-bootstrap.exe
-      notes='**Windows x64 installer is UNSIGNED — manual installation only. No update feed or publisher pin is embedded; it is excluded from automatic updates. A manual signed upgrade will be required when signing is available. Do not bypass system warnings if you do not trust the source.**'
+      notes='**Windows x64 installer is UNSIGNED by Authenticode — manual installation only when downloaded directly. Oksana clients with the embedded update key can verify the Ed25519 release descriptor and install it via the normal updater. Windows security warnings may still appear. Do not bypass system warnings if you do not trust the source.**'
       eligible=false
     else exit 1; fi ;;
   *) exit 1 ;;
@@ -84,6 +84,12 @@ if [[ "$eligible" == true ]]; then
   fi
   python3 scripts/platform-release-feed.py --platform "$PLATFORM" --artifact "$assets_dir/$artifact" --previous "$tmp/previous.json" --output "$tmp/merged.json" --release-entry "$assets_dir/manifest.json"
 fi
+# The detached application-level signature covers exact installer bytes and
+# identity. The private signing key is supplied only to this publication step.
+if [[ "$PLATFORM" == windows && "$WINDOWS_MODE" == unsigned-manual ]]; then
+  python3 scripts/sign-windows-update.py "$assets_dir/$artifact" "$assets_dir/windows-update.json"
+fi
+unset OKSANA_WINDOWS_UPDATE_SIGNING_KEY_B64
 # Same immutable release may be resumed only with EXACT original bytes (rerun
 # failed publish job, not the builders). Drafts with partial or differing assets
 # are never modified automatically or marked latest.

@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
 import 'windows_update_handoff.dart';
+import 'windows_update_signing.dart';
 
 /// The release origin is part of the build, never configurable by a subscription.
 const appUpdateManifestUrl =
@@ -14,12 +15,20 @@ const appUpdateManifestUrl =
 const officialPlatformFeedUrl =
     'https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/manifest.json';
 const _officialRepository = 'musiermoore/oksana-vpn-client';
+const officialManualDownloadCatalogUrl =
+    'https://api.github.com/repos/musiermoore/oksana-vpn-client/releases/tags/latest';
 const _windowsSignerSha256 =
     String.fromEnvironment('OKSANA_UPDATE_WINDOWS_SIGNER_SHA256');
 
 class AppUpdateException implements Exception {
   const AppUpdateException(this.message);
   final String message;
+}
+
+/// Transport-only failures can be retried once after explicit user consent.
+/// Invalid metadata, hashes, redirects, signatures and TLS errors are not retries.
+class AppUpdateDownloadException extends AppUpdateException {
+  const AppUpdateDownloadException(super.message);
 }
 
 class AppReleaseVersion implements Comparable<AppReleaseVersion> {
@@ -83,11 +92,32 @@ class AppUpdateRelease {
       required this.url,
       required this.size,
       required this.sha256Digest,
-      required this.notes});
+      required this.notes,
+      this.manualMode,
+      this.windowsUpdateEnvelope});
   final String target, arch, format, sha256Digest, notes;
   final AppReleaseVersion version;
   final Uri url;
   final int size;
+  final String? manualMode;
+  final String? windowsUpdateEnvelope;
+  bool get fromDesktopCatalog => manualMode != null;
+  bool get publisherSigned =>
+      fromDesktopCatalog && windowsUpdateEnvelope != null;
+  bool get manualOnly => fromDesktopCatalog && !publisherSigned;
+
+  AppUpdateRelease withWindowsUpdateEnvelope(String envelope) =>
+      AppUpdateRelease(
+          target: target,
+          arch: arch,
+          version: version,
+          format: format,
+          url: url,
+          size: size,
+          sha256Digest: sha256Digest,
+          notes: notes,
+          manualMode: manualMode,
+          windowsUpdateEnvelope: envelope);
 
   String get extension => switch (format) {
         'apk' => '.apk',
@@ -135,7 +165,8 @@ bool _isOfficialPlatformFeed(Uri manifest) =>
     manifest.toString() == officialPlatformFeedUrl;
 
 String? _githubManifestRepository(Uri manifest) =>
-    _isOfficialPlatformFeed(manifest)
+    (_isOfficialPlatformFeed(manifest) ||
+            manifest.toString() == officialManualDownloadCatalogUrl)
         ? _officialRepository
         : _githubReleaseAsset(manifest)?.repository;
 
@@ -274,6 +305,130 @@ AppUpdateRelease? selectAppUpdateRelease(
   return candidates.firstOrNull;
 }
 
+/// The public catalog is only a manual-download directory, not a trusted
+/// executable update feed. The exact repository, platform tag and filename
+/// are bound locally; absence of publisher trust never permits auto-launch.
+bool matchesOfficialManualRelease(
+    AppUpdateRelease release, AppUpdateTarget target) {
+  if (!release.fromDesktopCatalog ||
+      release.target != target.platform ||
+      release.arch != target.arch ||
+      release.version.compareTo(target.version) <= 0 ||
+      release.size < 1 ||
+      release.size > 600 * 1024 * 1024 ||
+      !RegExp(r'^[a-f0-9]{64}$').hasMatch(release.sha256Digest)) {
+    return false;
+  }
+  final name = switch ((
+    release.target,
+    release.arch,
+    release.format,
+    release.manualMode
+  )) {
+    ('windows', 'x64', 'installer-exe', 'unsigned-manual') =>
+      'oksana-vpn-windows-x64-UNSIGNED-bootstrap.exe',
+    ('windows', 'x64', 'installer-exe', 'signed') =>
+      'oksana-vpn-windows-x64-setup.exe',
+    ('macos', 'arm64', 'dmg', 'macos-manual') => 'oksana-vpn-macos-arm64.dmg',
+    _ => null,
+  };
+  if (name == null) return false;
+  try {
+    if (AppReleaseVersion.fromSemanticVersion(release.version.name).build !=
+        release.version.build) {
+      return false;
+    }
+  } on FormatException {
+    return false;
+  }
+  return release.url.toString() ==
+      'https://github.com/$_officialRepository/releases/download/${release.target}-v${release.version.name}/$name';
+}
+
+AppUpdateRelease? selectManualDesktopRelease(
+    String body, AppUpdateTarget target) {
+  if (target.platform != 'windows' && target.platform != 'macos') return null;
+  final decoded = jsonDecode(body);
+  if (decoded is! Map ||
+      decoded['tag_name'] != 'latest' ||
+      decoded['draft'] != false ||
+      decoded['prerelease'] != false ||
+      decoded['body'] is! String) {
+    throw const FormatException('Invalid public download catalog');
+  }
+  final matches =
+      RegExp(r'<!-- oksana-download-catalog-v1\r?\n(.*?)\r?\n-->', dotAll: true)
+          .allMatches(decoded['body'] as String)
+          .toList();
+  if (matches.length != 1) {
+    throw const FormatException('Missing or ambiguous public catalog');
+  }
+  final entries = jsonDecode(matches.single[1]!);
+  if (entries is! List || entries.length > 3) {
+    throw const FormatException('Invalid public catalog');
+  }
+  final rows = entries
+      .where((r) => r is Map && r['platform'] == target.platform)
+      .toList();
+  if (rows.isEmpty) return null;
+  if (rows.length != 1) throw const FormatException('Ambiguous platform');
+  final row = rows.single as Map;
+  if (row['version'] is! String ||
+      row['sha256'] is! String ||
+      row['url'] is! String ||
+      row['size'] is! int ||
+      row['mode'] is! String ||
+      row['tag'] is! String ||
+      row['name'] is! String) {
+    throw const FormatException('Invalid manual download metadata');
+  }
+  final version =
+      AppReleaseVersion.fromSemanticVersion(row['version'] as String);
+  if (version.compareTo(target.version) <= 0) return null;
+  final url = Uri.parse(row['url'] as String);
+  final release = AppUpdateRelease(
+      target: target.platform,
+      arch: target.arch,
+      version: version,
+      format: target.platform == 'windows' ? 'installer-exe' : 'dmg',
+      url: url,
+      size: row['size'] as int,
+      sha256Digest: row['sha256'] as String,
+      notes: '',
+      manualMode: row['mode'] as String);
+  if (!matchesOfficialManualRelease(release, target) ||
+      row['tag'] != '${target.platform}-v${version.name}' ||
+      row['name'] != url.pathSegments.last) {
+    throw const FormatException('Untrusted manual download');
+  }
+  return release;
+}
+
+Map<String, Object> windowsUpdateSignedFields(AppUpdateRelease release) => {
+      'schema': 1,
+      'platform': release.target,
+      'arch': release.arch,
+      'mode': release.manualMode!,
+      'version': release.version.name,
+      'build': release.version.build,
+      'name': release.url.pathSegments.last,
+      'url': release.url.toString(),
+      'size': release.size,
+      'sha256': release.sha256Digest,
+    };
+
+Future<bool> matchesWindowsPublisherDescriptor(
+    AppUpdateRelease release, AppUpdateTarget target, String publicKey) async {
+  if (!release.publisherSigned ||
+      release.target != 'windows' ||
+      release.manualMode != 'unsigned-manual' ||
+      !matchesOfficialManualRelease(release, target)) {
+    return false;
+  }
+  return verifyWindowsUpdateDescriptor(release.windowsUpdateEnvelope!,
+      windowsUpdateSignedFields(release), publicKey);
+}
+
 /// Signed Windows PE version-resource identity, bound to the exact full
 /// release version. A valid same-signer installer for a different product,
 /// architecture or older build must not be executable as this update.
@@ -309,23 +464,139 @@ bool matchesWindowsUpdateInstaller(Object? metadata, AppUpdateRelease release,
   final signerDigest = metadata['signerSha256'];
   return signerDigest is String &&
       windowsSignerPins(expectedSigner).contains(signerDigest.toLowerCase()) &&
-      _windowsVersionResource(metadata['productName']) ==
-          windowsUpdateProductName &&
-      _windowsVersionResource(metadata['fileDescription']) ==
-          windowsUpdateFileDescription &&
-      _windowsVersionResource(metadata['originalFilename']) ==
-          windowsUpdateOriginalFilename &&
-      _windowsVersionResource(metadata['productVersion']) ==
-          release.version.toString();
+      _matchesWindowsIdentity(metadata, release);
 }
+
+bool _matchesWindowsIdentity(Map metadata, AppUpdateRelease release) =>
+    _windowsVersionResource(metadata['productName']) ==
+        windowsUpdateProductName &&
+    _windowsVersionResource(metadata['fileDescription']) ==
+        windowsUpdateFileDescription &&
+    _windowsVersionResource(metadata['originalFilename']) ==
+        windowsUpdateOriginalFilename &&
+    _windowsVersionResource(metadata['productVersion']) ==
+        release.version.toString();
+
+bool matchesWindowsPublisherInstaller(
+        Object? metadata, AppUpdateRelease release, AppUpdateTarget target) =>
+    metadata is Map &&
+    metadata['signatureStatus'] == 'NotSigned' &&
+    release.publisherSigned &&
+    release.manualMode == 'unsigned-manual' &&
+    target.platform == 'windows' &&
+    target.arch == 'x64' &&
+    matchesOfficialManualRelease(release, target) &&
+    _matchesWindowsIdentity(metadata, release);
 
 class AppUpdateService {
   AppUpdateService(
       {String manifestUrl = appUpdateManifestUrl,
-      HttpClient Function()? clientFactory})
-      : _manifest = Uri.tryParse(manifestUrl),
+      this.manualDesktopCatalog = false,
+      HttpClient Function()? clientFactory,
+      Future<String> Function()? windowsUpdatePublicKeyLoader})
+      : _windowsUpdatePublicKeyLoader =
+            windowsUpdatePublicKeyLoader ?? loadWindowsUpdatePublicKey,
+        _manifest = Uri.tryParse(manifestUrl),
         _clientFactory = clientFactory ?? HttpClient.new;
-  static final instance = AppUpdateService();
+  static final instance = AppUpdateService(
+      manualDesktopCatalog: appUpdateManifestUrl.isEmpty ||
+          appUpdateManifestUrl == officialPlatformFeedUrl);
+  final bool manualDesktopCatalog;
+  final Future<String> Function() _windowsUpdatePublicKeyLoader;
+
+  bool Function()? downloadAllowed;
+  bool Function()? vpnConnected;
+  Future<void> Function()? disconnectForUpdate;
+  Future<void> Function(bool active)? onUpdateActivityChanged;
+  String Function()? networkRoute;
+  bool _updateInProgress = false;
+  bool get updateInProgress => _updateInProgress;
+  bool get connectedForUpdate => vpnConnected?.call() == true;
+
+  void _requireDownloadAllowed() {
+    if (downloadAllowed == null) {
+      _requireInstallAllowed();
+    } else if (downloadAllowed!.call() == false) {
+      throw const AppUpdateException(
+          'Дождитесь завершения операции VPN и повторите.');
+    }
+  }
+
+  Future<void> _disconnectBeforeHandoff() async {
+    if (installAllowed?.call() != false) return;
+    _requireDownloadAllowed();
+    if (connectedForUpdate && disconnectForUpdate != null) {
+      await disconnectForUpdate!.call();
+    }
+    _requireInstallAllowed();
+  }
+
+  bool _sparkleInstallation = false;
+  Future<void> Function(bool active)? _sparkleActivityChanged;
+
+  bool get canUseSparkleRoute {
+    try {
+      return Platform.isMacOS &&
+          downloadAllowed?.call() == true &&
+          networkRoute?.call() == 'DIRECT';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String get sparkleConnectionState {
+    if (installAllowed?.call() == true) return 'disconnected';
+    if (downloadAllowed?.call() == true && connectedForUpdate) return 'running';
+    return 'unknown';
+  }
+
+  Future<bool> beginSparkleInstallation() async {
+    if (_sparkleInstallation) return true;
+    if (_updateInProgress || downloadAllowed?.call() != true) return false;
+    _sparkleInstallation = true;
+    _updateInProgress = true;
+    _sparkleActivityChanged = onUpdateActivityChanged;
+    try {
+      await _sparkleActivityChanged?.call(true);
+      return true;
+    } catch (_) {
+      await finishSparkleInstallation();
+      return false;
+    }
+  }
+
+  Future<bool> prepareSparkleHandoff() async {
+    if (!await beginSparkleInstallation()) return false;
+    try {
+      await _disconnectBeforeHandoff();
+      if (installAllowed?.call() == true) return true;
+    } catch (_) {
+      // Unknown/failed disconnect must never permit Sparkle to quit/install.
+    }
+    await finishSparkleInstallation();
+    return false;
+  }
+
+  Future<void> finishSparkleInstallation() async {
+    if (!_sparkleInstallation) return;
+    _sparkleInstallation = false;
+    _updateInProgress = false;
+    final callback = _sparkleActivityChanged;
+    _sparkleActivityChanged = null;
+    await callback?.call(false);
+  }
+
+  bool _manualTarget(AppUpdateTarget target) =>
+      manualDesktopCatalog &&
+      (target.platform == 'macos' ||
+          (target.platform == 'windows' &&
+              windowsSignerPins(_windowsSignerSha256).isEmpty));
+
+  bool _trustedRelease(AppUpdateRelease release, AppUpdateTarget target) =>
+      release.fromDesktopCatalog
+          ? _manualTarget(target) &&
+              matchesOfficialManualRelease(release, target)
+          : _manifestConfigured && _trustedAssetUrl(_manifest!, release.url);
 
   /// Installed app supplies a current runtime check (disconnected only).
   /// Rechecked after download immediately before OS installer handoff.
@@ -341,13 +612,22 @@ class AppUpdateService {
   static const _platformChannel = MethodChannel('oksanavpn/app_updates');
   final Uri? _manifest;
   final HttpClient Function() _clientFactory;
-  bool get configured => _manifest != null && _safeHttps(_manifest);
+  bool get _manifestConfigured => _manifest != null && _safeHttps(_manifest);
+  bool get configured =>
+      _manifestConfigured ||
+      (manualDesktopCatalog && (Platform.isWindows || Platform.isMacOS));
 
-  HttpClient _client() => _clientFactory()
-    ..connectionTimeout = const Duration(seconds: 15)
-    ..autoUncompress = false;
+  HttpClient _client() {
+    final route = networkRoute?.call();
+    final client = _clientFactory()
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..autoUncompress = false;
+    if (route != null) client.findProxy = (_) => route;
+    return client;
+  }
 
-  Future<HttpClientResponse> _get(HttpClient client, Uri uri) async {
+  Future<HttpClientResponse> _get(HttpClient client, Uri uri,
+      {Uri? authority, bool acceptMissing = false}) async {
     var current = uri;
     for (var redirects = 0; redirects <= 3; redirects++) {
       final request =
@@ -356,17 +636,25 @@ class AppUpdateService {
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       final response =
           await request.close().timeout(const Duration(seconds: 15));
-      if (response.statusCode == HttpStatus.ok) return response;
+      if (response.statusCode == HttpStatus.ok ||
+          (acceptMissing && response.statusCode == HttpStatus.notFound)) {
+        return response;
+      }
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         final location = response.headers.value(HttpHeaders.locationHeader);
         final next = location == null ? null : current.resolve(location);
         if (next != null &&
             redirects < 3 &&
-            canFollowAppUpdateRedirect(_manifest!, current, next)) {
+            canFollowAppUpdateRedirect(
+                authority ?? _manifest!, current, next)) {
           await response.drain<void>().timeout(const Duration(seconds: 10));
           current = next;
           continue;
         }
+      }
+      if ({403, 408, 429, 451}.contains(response.statusCode) ||
+          response.statusCode >= 500) {
+        throw const AppUpdateDownloadException('Сервер обновлений недоступен.');
       }
       throw const AppUpdateException('Сервер обновлений недоступен.');
     }
@@ -401,31 +689,74 @@ class AppUpdateService {
   }
 
   Future<AppUpdateRelease?> check({AppUpdateTarget? target}) async {
-    if (!configured) {
-      throw const AppUpdateException(
-          'Сервер обновлений не настроен для этой сборки.');
-    }
     final destination = target ?? await currentTarget();
     if (destination == null) {
       throw const AppUpdateException(
           'Обновления не поддерживаются на этой платформе.');
     }
+    final manual = _manualTarget(destination);
+    if (!manual && !_manifestConfigured) {
+      throw const AppUpdateException(
+          'Сервер обновлений не настроен для этой сборки.');
+    }
+    final origin =
+        manual ? Uri.parse(officialManualDownloadCatalogUrl) : _manifest!;
+    final limit = manual ? 256 * 1024 : 65536;
     final client = _client();
     try {
-      final response = await _get(client, _manifest!);
-      if (response.contentLength > 65536) {
+      final response = await _get(client, origin, authority: origin);
+      if (response.contentLength > limit) {
         throw const FormatException('Manifest too large');
       }
       final elapsed = Stopwatch()..start();
       final bytes = <int>[];
       await for (final chunk in response.timeout(const Duration(seconds: 15))) {
-        if (bytes.length + chunk.length > 65536 ||
+        if (bytes.length + chunk.length > limit ||
             elapsed.elapsed > const Duration(seconds: 45)) {
           throw const FormatException('Manifest too large or slow');
         }
         bytes.addAll(chunk);
       }
-      return selectAppUpdateRelease(utf8.decode(bytes), _manifest, destination);
+      if (!manual) {
+        return selectAppUpdateRelease(utf8.decode(bytes), origin, destination);
+      }
+      final release =
+          selectManualDesktopRelease(utf8.decode(bytes), destination);
+      if (release == null ||
+          release.target != 'windows' ||
+          release.manualMode != 'unsigned-manual') {
+        return release;
+      }
+      // Existing releases without this optional descriptor remain manual-only.
+      // Invalid signatures are errors, not a fallback to executable updates.
+      final descriptorUri = release.url.resolve('windows-update.json');
+      final descriptor = await _get(client, descriptorUri,
+          authority: origin, acceptMissing: true);
+      if (descriptor.statusCode == HttpStatus.notFound) {
+        await descriptor.drain<void>().timeout(const Duration(seconds: 10));
+        return release;
+      }
+      if (descriptor.contentLength > 16384) {
+        throw const FormatException('Update descriptor too large');
+      }
+      final descriptorBytes = <int>[];
+      final descriptorTimer = Stopwatch()..start();
+      await for (final chunk
+          in descriptor.timeout(const Duration(seconds: 15))) {
+        if (descriptorBytes.length + chunk.length > 16384 ||
+            descriptorTimer.elapsed > const Duration(seconds: 45)) {
+          throw const FormatException('Update descriptor too large or slow');
+        }
+        descriptorBytes.addAll(chunk);
+      }
+      final signedRelease =
+          release.withWindowsUpdateEnvelope(utf8.decode(descriptorBytes));
+      if (!await matchesWindowsPublisherDescriptor(
+          signedRelease, destination, await _windowsUpdatePublicKeyLoader())) {
+        throw const AppUpdateException(
+            'Подпись обновления Windows не прошла проверку.');
+      }
+      return signedRelease;
     } on AppUpdateException {
       rethrow;
     } on FormatException {
@@ -442,8 +773,7 @@ class AppUpdateService {
   /// by the manifest.
   Future<File> download(AppUpdateRelease release, AppUpdateTarget target,
       {void Function(double)? onProgress}) async {
-    if (!configured ||
-        !_trustedAssetUrl(_manifest!, release.url) ||
+    if (!_trustedRelease(release, target) ||
         release.target != target.platform ||
         release.version.compareTo(target.version) <= 0) {
       throw const AppUpdateException('Недоверенный файл обновления.');
@@ -471,13 +801,19 @@ class AppUpdateService {
         : Directory(target.downloadDirectory!);
     await base.create(recursive: true);
     final location = await base.createTemp('oksana-update-');
-    final file =
-        File.fromUri(location.uri.resolve('OksanaVPN${release.extension}'));
-    final client = _client();
+    final filename = release.fromDesktopCatalog
+        ? release.url.pathSegments.last
+        : 'OksanaVPN${release.extension}';
+    final file = File.fromUri(location.uri.resolve(filename));
+    HttpClient? client;
     IOSink? sink;
     var completed = false;
     try {
-      final response = await _get(client, release.url);
+      client = _client();
+      final response = await _get(client, release.url,
+          authority: release.fromDesktopCatalog
+              ? Uri.parse(officialManualDownloadCatalogUrl)
+              : _manifest);
       if (response.contentLength != -1 &&
           response.contentLength != release.size) {
         throw const AppUpdateException('Размер файла обновления не совпадает.');
@@ -516,10 +852,18 @@ class AppUpdateService {
       return file;
     } on AppUpdateException {
       rethrow;
+    } on SocketException {
+      throw const AppUpdateDownloadException('Не удалось скачать обновление.');
+    } on TimeoutException {
+      throw const AppUpdateDownloadException(
+          'Истекло время ожидания загрузки.');
+    } on HttpException {
+      throw const AppUpdateDownloadException(
+          'Соединение при загрузке прервано.');
     } catch (_) {
       throw const AppUpdateException('Не удалось скачать обновление.');
     } finally {
-      client.close(force: true);
+      client?.close(force: true);
       try {
         await sink?.close();
       } catch (_) {/* best effort */}
@@ -531,14 +875,63 @@ class AppUpdateService {
     }
   }
 
+  Future<void> _verifyManualFile(File file, AppUpdateRelease release) async {
+    if (await FileSystemEntity.type(file.path, followLinks: false) !=
+            FileSystemEntityType.file ||
+        await file.length() != release.size ||
+        (await sha256.bind(file.openRead()).first).toString() !=
+            release.sha256Digest) {
+      throw const AppUpdateException(
+          'Контрольная сумма файла обновления не совпадает.');
+    }
+  }
+
   /// Invoke only on a deliberate user action with the verified download.
   /// Android rechecks package identity/signature/version; Windows requires the
   /// build-pinned Authenticode signer. macOS opens a verified DMG; it never
   /// bypasses Gatekeeper or replaces an application by writing into /Applications.
   Future<void> install(AppUpdateRelease release, AppUpdateTarget target,
-      {void Function(double)? onProgress}) async {
-    _requireInstallAllowed();
+      {void Function(double)? onProgress,
+      Future<bool> Function()? confirmRetryWithoutVpn}) async {
+    if (_updateInProgress) {
+      throw const AppUpdateException('Обновление уже выполняется.');
+    }
+    _requireDownloadAllowed();
+    _updateInProgress = true;
+    final activityChanged = onUpdateActivityChanged;
+    try {
+      await activityChanged?.call(true);
+      _requireDownloadAllowed();
+      await _installConfirmed(
+          release, target, onProgress, confirmRetryWithoutVpn);
+    } finally {
+      _updateInProgress = false;
+      await activityChanged?.call(false);
+    }
+  }
+
+  Future<void> _installConfirmed(
+      AppUpdateRelease release,
+      AppUpdateTarget target,
+      void Function(double)? onProgress,
+      Future<bool> Function()? confirmRetryWithoutVpn) async {
+    final publisherProof = release.publisherSigned &&
+            release.target == 'windows' &&
+            release.manualMode == 'unsigned-manual' &&
+            matchesOfficialManualRelease(release, target)
+        ? await authorizeWindowsUpdateDescriptor(
+            release.windowsUpdateEnvelope!,
+            windowsUpdateSignedFields(release),
+            await _windowsUpdatePublicKeyLoader())
+        : null;
+    final publisherVerified = publisherProof != null;
+    if (release.publisherSigned && !publisherVerified) {
+      throw const AppUpdateException(
+          'Подпись обновления Windows не прошла проверку.');
+    }
     if (target.platform == 'windows' &&
+        !release.manualOnly &&
+        !publisherVerified &&
         windowsSignerPins(_windowsSignerSha256).isEmpty) {
       throw const AppUpdateException(
           'Для этой сборки не настроена подпись установщика Windows.');
@@ -558,12 +951,24 @@ class AppUpdateService {
             'Не удалось проверить разрешение установки Android.');
       }
     }
-    final file = await download(release, target, onProgress: onProgress);
+    File file;
+    try {
+      file = await download(release, target, onProgress: onProgress);
+    } on AppUpdateDownloadException {
+      if (!connectedForUpdate ||
+          confirmRetryWithoutVpn == null ||
+          !await confirmRetryWithoutVpn()) {
+        rethrow;
+      }
+      await _disconnectBeforeHandoff();
+      onProgress?.call(0);
+      file = await download(release, target, onProgress: onProgress);
+    }
     var launched = false;
     try {
-      _requireInstallAllowed();
       switch (target.platform) {
         case 'android':
+          await _disconnectBeforeHandoff();
           final result =
               await _platformChannel.invokeMethod<String>('install', {
             'path': file.path,
@@ -581,6 +986,22 @@ class AppUpdateService {
             throw const AppUpdateException(
                 'Не удалось проверить подпись установщика.');
           }
+          if (release.fromDesktopCatalog) {
+            // Preserve normal Windows reputation checks for network downloads.
+            // A catalog entry alone never permits execution. Files written by dart:io
+            // need Mark-of-the-Web before being shown to the user in Explorer.
+            await File('${file.path}:Zone.Identifier')
+                .writeAsString('[ZoneTransfer]\r\nZoneId=3\r\n', flush: true);
+          }
+          if (release.manualOnly) {
+            await _disconnectBeforeHandoff();
+            await _verifyManualFile(file, release);
+            _requireInstallAllowed();
+            await Process.start(
+                '$windowsRoot\\explorer.exe', ['/select,${file.path}'],
+                mode: ProcessStartMode.detached);
+            break;
+          }
           // Pass the path via environment, not via a PowerShell command string.
           final signature = await Process.run(
               '$windowsRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
@@ -590,8 +1011,14 @@ class AppUpdateService {
                 '-Command',
                 r'''
 $sig = Get-AuthenticodeSignature -LiteralPath $env:OKSANA_UPDATE_FILE
-if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { exit 1 }
-$hash = [Security.Cryptography.SHA256]::Create().ComputeHash($sig.SignerCertificate.RawData)
+if ($env:OKSANA_UPDATE_TRUST -eq 'ed25519') {
+  if ($sig.Status -ne 'NotSigned') { exit 1 }
+  $signerHash = ''
+} else {
+  if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { exit 1 }
+  $hash = [Security.Cryptography.SHA256]::Create().ComputeHash($sig.SignerCertificate.RawData)
+  $signerHash = [BitConverter]::ToString($hash).Replace('-', '')
+}
 $info = (Get-Item -LiteralPath $env:OKSANA_UPDATE_FILE).VersionInfo
 $inPlace = $false
 try {
@@ -604,7 +1031,8 @@ try {
   }
 } catch { $inPlace = $false }
 @{
-  signerSha256 = [BitConverter]::ToString($hash).Replace('-', '')
+  signerSha256 = $signerHash
+  signatureStatus = [string]$sig.Status
   productName = $info.ProductName
   fileDescription = $info.FileDescription
   originalFilename = $info.OriginalFilename
@@ -615,6 +1043,8 @@ try {
               ],
               environment: {
                 'OKSANA_UPDATE_FILE': file.path,
+                'OKSANA_UPDATE_TRUST':
+                    publisherVerified ? 'ed25519' : 'authenticode',
                 'OKSANA_CURRENT_EXE': Platform.resolvedExecutable
               });
           Object? metadata;
@@ -625,12 +1055,19 @@ try {
               metadata = null;
             }
           }
-          if (!matchesWindowsUpdateInstaller(
-              metadata, release, target, _windowsSignerSha256)) {
+          final validInstaller = publisherVerified
+              ? matchesWindowsPublisherInstaller(metadata, release, target)
+              : matchesWindowsUpdateInstaller(
+                  metadata, release, target, _windowsSignerSha256);
+          if (!validInstaller) {
             throw const AppUpdateException(
                 'Подпись, продукт или версия установщика Windows не прошли проверку.');
           }
-          _requireInstallAllowed();
+          await _disconnectBeforeHandoff();
+          if (publisherVerified) {
+            await _verifyManualFile(file, release);
+            _requireInstallAllowed();
+          }
           if (isWindowsInPlaceUpgrade(metadata)) {
             await handoffWindowsUpgrade(
               powershell:
@@ -638,12 +1075,31 @@ try {
               installer: file,
               expectedHash: release.sha256Digest,
               signerPins: _windowsSignerSha256,
+              publisherProof: publisherProof,
               expectedVersion: release.version.toString(),
             );
           } else {
             // Portable or unknown registration: use normal initial installation.
-            await Process.start(file.path, const [],
-                mode: ProcessStartMode.detached);
+            if (publisherVerified) {
+              final opened = await Process.run(
+                  '$windowsRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+                  [
+                    '-NoProfile',
+                    '-NonInteractive',
+                    '-Command',
+                    r'Start-Process -FilePath $env:OKSANA_UPDATE_FILE'
+                  ],
+                  environment: {
+                    'OKSANA_UPDATE_FILE': file.path
+                  });
+              if (opened.exitCode != 0) {
+                throw const AppUpdateException(
+                    'Не удалось открыть установщик Windows.');
+              }
+            } else {
+              await Process.start(file.path, const [],
+                  mode: ProcessStartMode.detached);
+            }
           }
         case 'macos':
           // Network downloads created by dart:io do not acquire a Finder
@@ -660,6 +1116,8 @@ try {
             throw const AppUpdateException(
                 'Не удалось безопасно подготовить образ macOS.');
           }
+          await _disconnectBeforeHandoff();
+          if (release.manualOnly) await _verifyManualFile(file, release);
           _requireInstallAllowed();
           final result = await Process.run('/usr/bin/open', [file.path]);
           if (result.exitCode != 0) {

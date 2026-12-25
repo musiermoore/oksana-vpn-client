@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'windows_update_signing.dart';
 
 /// The verified installer only becomes an in-place upgrade if the current
 /// executable exactly matches this user's registered Inno installation.
@@ -39,7 +40,19 @@ Future<void> handoffWindowsUpgrade({
   required String expectedHash,
   required String signerPins,
   required String expectedVersion,
+  VerifiedWindowsUpdateProof? publisherProof,
 }) async {
+  final publisherSignatureVerified = publisherProof != null;
+  if (publisherProof != null &&
+      !publisherProof.matches(expectedHash, expectedVersion)) {
+    throw StateError('Update proof does not match installer');
+  }
+  if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(expectedHash) ||
+      (!publisherSignatureVerified &&
+          !RegExp(r'^[a-fA-F0-9]{64}(,[a-fA-F0-9]{64}){0,3}$')
+              .hasMatch(signerPins))) {
+    throw StateError('Invalid update trust proof');
+  }
   if (windowsUpdateHandoffActive) throw StateError('Update already running');
   final cancel = File.fromUri(installer.parent.uri.resolve('handoff-cancel'));
   windowsUpdateHandoffActive = true;
@@ -61,6 +74,8 @@ Future<void> handoffWindowsUpgrade({
         'OKSANA_UPGRADE_INSTALLER': installer.path,
         'OKSANA_UPGRADE_HASH': expectedHash,
         'OKSANA_UPGRADE_PINS': signerPins,
+        'OKSANA_UPGRADE_TRUST':
+            publisherSignatureVerified ? 'ed25519' : 'authenticode',
         'OKSANA_UPGRADE_VERSION': expectedVersion,
         'OKSANA_UPGRADE_CANCEL': cancel.path,
         'OKSANA_UPGRADE_ARGS': windowsUpgradeInstallerArguments.join(' '),
@@ -143,9 +158,16 @@ try {
   Confirm-Registration
   if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ine $env:OKSANA_UPGRADE_HASH) { throw 'Update checksum changed.' }
   $sig = Get-AuthenticodeSignature -LiteralPath $installer
-  if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { throw 'Update signature invalid.' }
-  $pin = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($sig.SignerCertificate.RawData)).Replace('-', '')
-  if (($env:OKSANA_UPGRADE_PINS -split ',') -notcontains $pin) { throw 'Unexpected update signer.' }
+  # The Flutter process already verified Ed25519 over the exact SHA-256 passed
+  # to this fixed coordinator; the digest was rechecked above. This branch is
+  # distinct from Authenticode and never accepts an invalid OS signature.
+  if ($env:OKSANA_UPGRADE_TRUST -eq 'ed25519') {
+    if ($sig.Status -ne 'NotSigned') { throw 'Unexpected Windows signature status.' }
+  } elseif ($env:OKSANA_UPGRADE_TRUST -eq 'authenticode') {
+    if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { throw 'Update signature invalid.' }
+    $pin = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($sig.SignerCertificate.RawData)).Replace('-', '')
+    if (($env:OKSANA_UPGRADE_PINS -split ',') -notcontains $pin) { throw 'Unexpected update signer.' }
+  } else { throw 'Unknown update trust mode.' }
   $info = (Get-Item -LiteralPath $installer).VersionInfo
   if (([string]$info.ProductName).TrimEnd([char]32) -cne 'Oksana VPN Client Setup' -or ([string]$info.FileDescription).TrimEnd([char]32) -cne 'Oksana VPN Client x64 Installer' -or ([string]$info.OriginalFilename).TrimEnd([char]32) -cne 'oksana-vpn-windows-x64-setup.exe' -or ([string]$info.ProductVersion).TrimEnd([char]32) -cne $expectedVersion) { throw 'Installer identity/version changed.' }
   $verified = $true

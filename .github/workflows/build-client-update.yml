@@ -195,6 +195,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-flutter
+      - name: Validate Windows updater coordinator syntax
+        shell: pwsh
+        run: |
+          $source = Get-Content app/lib/services/windows_update_handoff.dart -Raw
+          $coordinator = [regex]::Match($source, "(?s)const _coordinator = r'''(.*?)''';")
+          if (-not $coordinator.Success) { throw 'Updater coordinator source missing.' }
+          $tokens = $null; $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($coordinator.Groups[1].Value, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count -gt 0) { throw 'Windows update coordinator syntax invalid.' }
       - name: Preflight signing configuration
         if: needs.prepare.outputs.windows_mode == 'signed'
         shell: pwsh
@@ -227,12 +236,6 @@ jobs:
           flutter test --no-pub test/windows_update_handoff_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Update service tests failed.' }
           Pop-Location
-          $source = Get-Content app/lib/services/windows_update_handoff.dart -Raw
-          $coordinator = [regex]::Match($source, "(?s)const _coordinator = r'''(.*?)''';")
-          if (-not $coordinator.Success) { throw 'Updater coordinator source missing.' }
-          $tokens = $null; $parseErrors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseInput($coordinator.Groups[1].Value, [ref]$tokens, [ref]$parseErrors)
-          if ($parseErrors.Count -gt 0) { throw 'Windows update coordinator syntax invalid.' }
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
@@ -371,6 +374,7 @@ jobs:
           PLATFORM: windows
           TAG: ${{ needs.prepare.outputs.windows_tag }}
           RELEASE_ASSETS: release-assets/windows
+          OKSANA_WINDOWS_UPDATE_SIGNING_KEY_B64: ${{ needs.prepare.outputs.windows_mode == 'unsigned-manual' && secrets.OKSANA_WINDOWS_UPDATE_SIGNING_KEY_B64 || '' }}
         run: bash scripts/publish-platform-release.sh
       - name: Refresh common downloads page
         run: python3 scripts/refresh-download-catalog.py --apply
