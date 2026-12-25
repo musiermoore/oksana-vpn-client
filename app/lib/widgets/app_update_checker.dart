@@ -42,6 +42,9 @@ class _AppUpdateCheckerState extends State<AppUpdateChecker>
   Timer? _timer;
   DateTime? _lastCheck;
   bool _checking = false;
+  bool _openingOffer = false;
+  _UpdateOffer? _offer;
+  String? _dismissedOfferId;
 
   AppUpdateService get _service => widget.service ?? AppUpdateService.instance;
 
@@ -83,7 +86,12 @@ class _AppUpdateCheckerState extends State<AppUpdateChecker>
       final target = await _service.currentTarget();
       if (target == null) return;
       final release = await _service.check(target: target);
-      if (!mounted || nativeCheck || release == null || _dialogOpen) return;
+      if (!mounted) return;
+      // Keep the reminder independently of the initial update dialog.
+      // On macOS the catalog only advertises a version, not native trust.
+      setState(() =>
+          _offer = release == null ? null : _UpdateOffer(target, release));
+      if (nativeCheck || release == null || _dialogOpen) return;
       final context = widget.navigatorKey.currentContext;
       if (context == null || !context.mounted) return;
       await showAppUpdateDialog(context,
@@ -102,8 +110,132 @@ class _AppUpdateCheckerState extends State<AppUpdateChecker>
     super.dispose();
   }
 
+  void _dismissOffer(_UpdateOffer offer) {
+    if (_offer?.id == offer.id) {
+      setState(() => _dismissedOfferId = offer.id);
+    }
+  }
+
+  Future<void> _openOffer(BuildContext context, _UpdateOffer offer) async {
+    if (_openingOffer || _dialogOpen) return;
+    _openingOffer = true;
+    try {
+      if (widget.service == null &&
+          offer.target.platform == 'macos' &&
+          await _checkWithSparkle()) {
+        return;
+      }
+      if (!context.mounted) return;
+      await showAppUpdateDialog(context,
+          service: _service, target: offer.target, release: offer.release);
+    } finally {
+      _openingOffer = false;
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) => _UpdateOfferScope(
+        offer: _offer?.id == _dismissedOfferId ? null : _offer,
+        onDismiss: _dismissOffer,
+        onOpen: _openOffer,
+        child: widget.child,
+      );
+}
+
+class _UpdateOffer {
+  const _UpdateOffer(this.target, this.release);
+  final AppUpdateTarget target;
+  final AppUpdateRelease release;
+  String get id => '${target.platform}:${target.arch}:${release.version}';
+}
+
+class _UpdateOfferScope extends InheritedWidget {
+  const _UpdateOfferScope(
+      {required this.offer,
+      required this.onDismiss,
+      required this.onOpen,
+      required super.child});
+  final _UpdateOffer? offer;
+  final void Function(_UpdateOffer) onDismiss;
+  final Future<void> Function(BuildContext, _UpdateOffer) onOpen;
+
+  @override
+  bool updateShouldNotify(_UpdateOfferScope oldWidget) =>
+      oldWidget.offer != offer;
+}
+
+/// A session-dismissible reminder; Settings remains available independently.
+class AppUpdateBanner extends StatelessWidget {
+  const AppUpdateBanner({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final scope =
+        context.dependOnInheritedWidgetOfExactType<_UpdateOfferScope>();
+    final offer = scope?.offer;
+    if (scope == null || offer == null) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Dismissible(
+        key: ValueKey('app-update-${offer.id}'),
+        direction: DismissDirection.horizontal,
+        onDismissed: (_) => scope.onDismiss(offer),
+        child: Material(
+          key: const ValueKey('app-update-banner'),
+          color: colors.primary.withValues(alpha: 0.16),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: colors.primary.withValues(alpha: 0.7)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: () => unawaited(scope.onOpen(context, offer)),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 9, 0, 9),
+                    child: Row(
+                      children: [
+                        Icon(Icons.system_update_alt_rounded,
+                            size: 22, color: colors.primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text('Доступно обновление',
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  )),
+                              Text(
+                                  'Версия ${offer.release.version.name} · Обновить',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: colors.primary,
+                                    fontWeight: FontWeight.w600,
+                                  )),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Скрыть уведомление об обновлении',
+                onPressed: () => scope.onDismiss(offer),
+                icon: const Icon(Icons.close_rounded, size: 20),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 bool _dialogOpen = false;

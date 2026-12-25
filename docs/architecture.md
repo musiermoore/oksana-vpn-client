@@ -63,6 +63,8 @@ References: [Xray-core TUN](https://github.com/XTLS/Xray-core/blob/main/proxy/tu
 
 ### Shared header and connection-check consent
 
+The shared header stays outside tab scrolling within the safe area. The Home scroll viewport is clipped below the header, with space reserved above the power control to keep its active halo visible. The update reminder uses the selected-configuration card styling and can be dismissed independently of connection state.
+
 BrandLogo and BrandWordmark use the unchanged transparent PNG artwork, cached at twice the physical display size after premultiplied-alpha area averaging off the UI isolate. The wordmark retains its dark-theme primary tint and fixed aspect ratio. The IP/country confirmation uses two equally sized filled actions; cancellation still returns false and never initiates the HTTPS check. Widget tests use synthetic runtimes and cover both themes and representative DPI values; native display and live networking remain separate checks.
 
 ### Saved versus active connection preferences

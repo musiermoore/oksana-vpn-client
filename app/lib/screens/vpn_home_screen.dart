@@ -34,6 +34,7 @@ import '../vpn/android_vpn_runtime.dart';
 import '../vpn/vpn_diagnostic.dart';
 import '../vpn/vpn_runtime_factory.dart';
 import '../widgets/brand_header.dart';
+import '../widgets/app_update_checker.dart';
 import '../widgets/platform_emoji.dart';
 import 'settings_screen.dart';
 import 'subscription_screen.dart';
@@ -2468,7 +2469,10 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 680),
                         child: Column(
-                          children: [header, Expanded(child: content)],
+                          children: [
+                            header,
+                            Expanded(child: ClipRect(child: content)),
+                          ],
                         ),
                       ),
                     ),
@@ -2549,26 +2553,29 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     required bool desktop,
     required bool settingsEnabled,
   }) =>
-      Padding(
+      Material(
         key: const ValueKey('main-shell-header'),
-        padding:
-            EdgeInsets.fromLTRB(desktop ? 24 : 10, 8, desktop ? 24 : 10, 8),
-        child: Row(
-          children: [
-            const BrandLogo(size: 34),
-            const SizedBox(width: 10),
-            const Expanded(
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: BrandWordmark(),
+        color: Theme.of(context).scaffoldBackgroundColor,
+        child: Padding(
+          padding:
+              EdgeInsets.fromLTRB(desktop ? 24 : 10, 8, desktop ? 24 : 10, 8),
+          child: Row(
+            children: [
+              const BrandLogo(size: 34),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: BrandWordmark(),
+                ),
               ),
-            ),
-            IconButton(
-              tooltip: 'Настройки',
-              onPressed: settingsEnabled ? _openSettings : null,
-              icon: const Icon(Icons.settings_outlined),
-            ),
-          ],
+              IconButton(
+                tooltip: 'Настройки',
+                onPressed: settingsEnabled ? _openSettings : null,
+                icon: const Icon(Icons.settings_outlined),
+              ),
+            ],
+          ),
         ),
       );
 
@@ -2616,17 +2623,30 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     required bool isRunning,
   }) =>
       LayoutBuilder(
-        builder: (context, constraints) => constraints.maxWidth >= 820
-            ? _buildDesktopConnectionView(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 820;
+          if (wide && constraints.maxHeight >= 560) {
+            return _buildDesktopConnectionView(
+              state: state,
+              isBusy: isBusy,
+              isRunning: isRunning,
+            );
+          }
+          // Short desktop windows need a scrollable connection section too;
+          // retain the desktop mode switch instead of hiding it.
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: _buildCompactConnectionView(
                 state: state,
                 isBusy: isBusy,
                 isRunning: isRunning,
-              )
-            : _buildCompactConnectionView(
-                state: state,
-                isBusy: isBusy,
-                isRunning: isRunning,
+                showModeSelector: wide,
               ),
+            ),
+          );
+        },
       );
 
   Widget _pendingSettingsNotice(ThemeData theme) {
@@ -2668,7 +2688,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     _desktopModeSelector(),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 8),
+                    const AppUpdateBanner(),
+                    const SizedBox(height: 40),
                     _PowerControl(
                       phase: state.phase,
                       enabled: !isBusy &&
@@ -2872,6 +2894,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     required VpnRuntimeSnapshot state,
     required bool isBusy,
     required bool isRunning,
+    bool showModeSelector = false,
   }) {
     final theme = Theme.of(context);
     final canConnect = _runtime.supports(_selectedMode);
@@ -2880,11 +2903,17 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (showModeSelector) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 8),
+              child: Center(child: _desktopModeSelector()),
+            ),
+          ],
+          const AppUpdateBanner(),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 40, 16, 8),
             child: Column(
               children: [
-                const SizedBox(height: 8),
                 _PowerControl(
                   phase: state.phase,
                   enabled: !isBusy &&
@@ -4525,6 +4554,7 @@ class _PowerControl extends StatelessWidget {
     final iconSize = size * 0.42;
 
     return SizedBox.square(
+      key: const ValueKey('vpn-power-control'),
       dimension: size,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 260),

@@ -13,12 +13,33 @@ import 'package:oksana_vpn_desktop/screens/settings_screen.dart';
 import 'package:oksana_vpn_desktop/widgets/brand_header.dart';
 import 'package:oksana_vpn_desktop/screens/vpn_home_screen.dart';
 import 'package:oksana_vpn_desktop/services/auth_api.dart';
+import 'package:oksana_vpn_desktop/services/app_update_service.dart';
+import 'package:oksana_vpn_desktop/widgets/app_update_checker.dart';
 import 'package:oksana_vpn_desktop/services/auth_store.dart';
 import 'package:oksana_vpn_desktop/services/subscription_api.dart';
 import 'package:oksana_vpn_desktop/services/subscription_store.dart';
 import 'package:oksana_vpn_desktop/vpn/vpn_runtime.dart';
 import 'package:oksana_vpn_desktop/vpn/vpn_diagnostic.dart';
 import 'package:oksana_vpn_desktop/widgets/platform_emoji.dart';
+
+class HomeUpdateService extends AppUpdateService {
+  HomeUpdateService()
+      : super(manifestUrl: 'https://updates.example.test/manifest.json');
+  @override
+  Future<AppUpdateTarget?> currentTarget() async => const AppUpdateTarget(
+      'android', 'universal', AppReleaseVersion(0, 2, 2, 2003));
+  @override
+  Future<AppUpdateRelease?> check({AppUpdateTarget? target}) async =>
+      AppUpdateRelease(
+          target: 'android',
+          arch: 'universal',
+          version: const AppReleaseVersion(0, 2, 3, 2004),
+          format: 'apk',
+          url: Uri.parse('https://updates.example.test/new.apk'),
+          size: 12,
+          sha256Digest: List.filled(64, '0').join(),
+          notes: '');
+}
 
 class FakeAuthStore extends AuthStore {
   @override
@@ -271,30 +292,38 @@ void main() {
       FakeSubscriptionStore store, FakeRuntime runtime,
       {bool signedIn = false,
       int initialTab = 1,
-      Size size = const Size(1400, 1000)}) async {
+      Size size = const Size(1400, 1000),
+      AppUpdateService? updateService}) async {
     tester.view.resetPhysicalSize();
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    final nav = GlobalKey<NavigatorState>();
     await tester.pumpWidget(MaterialApp(
+        navigatorKey: nav,
+        builder: updateService == null
+            ? null
+            : (_, child) => AppUpdateChecker(
+                navigatorKey: nav, service: updateService, child: child!),
         home: VpnHomeScreen(
-      profiles: signedIn ? loaded('Иное имя основной').profiles : [],
-      primaryMetadata: const SubscriptionMetadata(title: 'Иное имя основной'),
-      accountName: '',
-      themeMode: ThemeMode.light,
-      onThemeModeChanged: (_) {},
-      authToken: signedIn ? 'fake-token' : null,
-      authApi: FakeAuthApi(),
-      accountProfile: signedIn
-          ? const AuthProfile(
-              uuid: '11111111-2222-3333-4444-555555555555', name: 'Demo')
-          : null,
-      initialTab: initialTab,
-      subscriptionApi: api,
-      subscriptionStore: store,
-      runtime: runtime,
-    )));
+          profiles: signedIn ? loaded('Иное имя основной').profiles : [],
+          primaryMetadata:
+              const SubscriptionMetadata(title: 'Иное имя основной'),
+          accountName: '',
+          themeMode: ThemeMode.light,
+          onThemeModeChanged: (_) {},
+          authToken: signedIn ? 'fake-token' : null,
+          authApi: FakeAuthApi(),
+          accountProfile: signedIn
+              ? const AuthProfile(
+                  uuid: '11111111-2222-3333-4444-555555555555', name: 'Demo')
+              : null,
+          initialTab: initialTab,
+          subscriptionApi: api,
+          subscriptionStore: store,
+          runtime: runtime,
+        )));
     await tester.pumpAndSettle();
   }
 
@@ -386,12 +415,13 @@ void main() {
     // A native connection restored independently of its UI must not claim
     // that the selected profile is the actual running connection.
     final restored = FakeRuntime(phase: VpnRuntimePhase.running);
-    await openSubscriptions(tester, FakeSubscriptionApi(),
-        FakeSubscriptionStore([]), restored,
+    await openSubscriptions(
+        tester, FakeSubscriptionApi(), FakeSubscriptionStore([]), restored,
         initialTab: 0, size: const Size(420, 900));
     expect(find.text('Фоновое подключение'), findsOneWidget);
     expect(title, findsOneWidget);
-    expect(tester.widget<Semantics>(title).properties.value, isNot('Подключен'));
+    expect(
+        tester.widget<Semantics>(title).properties.value, isNot('Подключен'));
     expect(restored.connectCalls, 0);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -417,6 +447,65 @@ void main() {
     expect(mac.systemCode, 23);
   });
 
+  for (final size in [
+    const Size(360, 640),
+    const Size(1400, 800),
+    const Size(1400, 530)
+  ]) {
+    testWidgets(
+        'fixed header, glow clearance and home-only update banner at $size',
+        (tester) async {
+      tester.view.padding = const FakeViewPadding(top: 24, bottom: 20);
+      addTearDown(tester.view.resetPadding);
+      await openSubscriptions(
+          tester,
+          FakeSubscriptionApi(),
+          FakeSubscriptionStore([]),
+          FakeRuntime(phase: VpnRuntimePhase.running),
+          initialTab: 0,
+          size: size,
+          updateService: HomeUpdateService());
+      final header = find.byKey(const ValueKey('main-shell-header'));
+      final power = find.byKey(const ValueKey('vpn-power-control'));
+      final banner = find.byKey(const ValueKey('app-update-banner'));
+      final headerRect = tester.getRect(header);
+      expect(tester.getRect(power).top - headerRect.bottom,
+          greaterThanOrEqualTo(40));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Позже'));
+      await tester.pumpAndSettle();
+      expect(banner, findsOneWidget);
+      expect(
+          tester.getRect(banner).top, greaterThanOrEqualTo(headerRect.bottom));
+      expect(tester.getRect(power).top - tester.getRect(banner).bottom,
+          greaterThanOrEqualTo(40));
+      if (size.width < 820) {
+        await tester.drag(
+            find.byType(SingleChildScrollView).first, const Offset(0, -180));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(header), headerRect);
+        await tester.drag(
+            find.byType(SingleChildScrollView).first, const Offset(0, 400));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('Подписки').first);
+      await tester.pumpAndSettle();
+      expect(banner, findsNothing);
+      expect(tester.getRect(header), headerRect);
+      await tester.tap(find.text('Главная').first);
+      await tester.pumpAndSettle();
+      expect(banner, findsOneWidget);
+      await tester.tap(find.byTooltip('Скрыть уведомление об обновлении'));
+      await tester.pumpAndSettle();
+      expect(banner, findsNothing);
+      expect(tester.getRect(header), headerRect);
+      expect(tester.getRect(power).top - headerRect.bottom,
+          greaterThanOrEqualTo(40));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
   for (final size in [const Size(420, 900), const Size(1400, 1000)]) {
     testWidgets(
         'failed start shows and copies private-safe diagnostics at $size',
