@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Maintain the public stable download index. Never upload installers or update feeds."""
+"""Maintain the public stable download index and exact-version release notes. Never upload installers or update feeds."""
 import argparse
 import hashlib
 import json
@@ -11,6 +11,9 @@ import tempfile
 REPO = 'musiermoore/oksana-vpn-client'
 BASE = f'https://github.com/{REPO}/releases'
 MARKER = 'oksana-download-catalog-v1'
+VERSION_START = '<!-- oksana-version-downloads-v1 -->'
+VERSION_END = '<!-- /oksana-version-downloads-v1 -->'
+VERSION_DATA = 'oksana-version-downloads-data-v1'
 LEGACY_MAC_HASH = '7ef7b9712606bb38160887d38a49b43d7ae6e1610ff997a5e832d6b065e019b9'
 LEGACY_WINDOWS_HASH = 'e6a928273d1d5eab33614561b0a1abf148d9f249dd9984733d3204912892ab9b'
 NAMES = {'android':'oksana-vpn-android.apk', 'windows':'oksana-vpn-windows-x64-setup.exe',
@@ -126,16 +129,91 @@ def choose(candidates, previous=()):
     return [selected[p] for p in ('android','windows','macos') if p in selected]
 
 
-def render(rows):
+
+def download_table(rows):
     names={'android':'Android 8+ (ARM64 / ARM32 / x86_64)','windows':'Windows x64','macos':'macOS Apple Silicon (ARM64)'}
     descriptions={'signed':'Подписан; обновление поддерживается','unsigned-manual':'**Без подписи. Только ручная установка**','macos-manual':'Ad-hoc; не нотарифицирован. Ручная установка'}
-    lines=['## Скачать Oksana VPN Client','','Всегда используйте эту страницу, чтобы выбрать последнюю доступную версию для своего устройства. Каждая платформа обновляется независимо.','','| Платформа | Версия | Размер | Скачать | Подпись / установка |','| --- | --- | ---: | --- | --- |']
+    lines=['| Платформа | Версия | Размер | Скачать | Подпись / установка |','| --- | --- | ---: | --- | --- |']
     for r in rows:
         lines.append(f"| {names[r['platform']]} | {r['version']} | {r['size']/1024/1024:.1f} МиБ | [Скачать]({r['url']}) | {descriptions[r['mode']]} |")
+    return lines
+
+
+def render(rows):
+    lines=['## Скачать Oksana VPN Client','','Всегда используйте эту страницу, чтобы выбрать последнюю доступную версию для своего устройства. Каждая платформа обновляется независимо.','',*download_table(rows)]
     lines += ['', 'Архивы **Source code** ниже — исходный код, а не установщики. Используйте ссылки из таблицы.', '', 'Windows без подписи и macOS без нотарификации могут вызвать системное предупреждение. Не обходите предупреждение, если не доверяете источнику.', '', '### SHA-256 файлов', '']
     for r in rows: lines.append(f"- {r['platform']} {r['version']}: `{r['sha256']}`")
     lines += ['',f'<!-- {MARKER}',json.dumps(rows,ensure_ascii=False,separators=(',',':')),'-->','']
     return '\n'.join(lines)
+
+
+def render_version_downloads(version, rows):
+    if not rows or not any(r['platform']=='android' for r in rows) or any(r['version']!=version for r in rows):
+        raise ValueError('A version page must contain its verified Android release and matching versions only')
+    lines=[VERSION_START,f'## Скачать Oksana VPN Client {version}','',
+           'Установщики именно этой версии. Если для платформы эта версия ещё не выпущена, её здесь нет.','',
+           *download_table(rows),'',
+           f'[Все актуальные версии для разных платформ]({BASE}/tag/latest).','',
+           'Файлы с других платформ скачиваются из их собственных релизов. Windows без подписи и macOS без нотарификации могут вызвать системное предупреждение.','',
+           '### SHA-256 файлов','']
+    for row in rows: lines.append(f"- {row['platform']}: `{row['sha256']}`")
+    lines.extend(['',f'<!-- {VERSION_DATA}',json.dumps(rows,ensure_ascii=False,separators=(',',':')),'-->',VERSION_END])
+    return '\n'.join(lines)
+
+
+def version_page_update(release, candidates):
+    """Replace only our managed block, keeping original release notes intact."""
+    tag=release['tag_name']
+    if not re.fullmatch('v'+VERSION,tag) or release.get('draft') or release.get('prerelease'):
+        raise ValueError('Only published stable plain-version pages can be refreshed')
+    version=tag[1:]
+    body=(release.get('body') or '').replace('\r\n','\n')
+    pattern=re.escape(VERSION_START)+r'.*?'+re.escape(VERSION_END)
+    matches=list(re.finditer(pattern,body,re.S))
+    if body.count(VERSION_START)!=body.count(VERSION_END) or body.count(VERSION_START)>1 or len(matches)!=body.count(VERSION_START):
+        raise ValueError('Unpaired or duplicate managed version documentation markers')
+    prior=[]
+    if matches:
+        match=re.search(r'<!-- '+VERSION_DATA+r'\n(.*?)\n-->',matches[0][0],re.S)
+        if not match: raise ValueError('Managed version block has no verified metadata')
+        prior=json.loads(match[1])
+        if not isinstance(prior,list) or any(not isinstance(r,dict) or r.get('version')!=version for r in prior):
+            raise ValueError('Invalid managed version metadata')
+    rows=choose([r for r in candidates if r['version']==version],prior)
+    block=render_version_downloads(version,rows)
+    if matches:
+        body=body[:matches[0].start()]+block+body[matches[0].end():]
+    else:
+        body=block+'\n\n'+body if body.strip() else block+'\n'
+    title=release.get('name') or f'Oksana VPN {version}'
+    if title==f'Oksana VPN Android {version}': title=f'Oksana VPN {version}'
+    return title,body,rows
+
+
+def asset_fingerprint(release):
+    return sorted((a['name'],a['size'],a.get('digest'),a.get('id')) for a in release.get('assets',[]))
+
+
+def refresh_version_pages(releases, candidates, pointer):
+    android_tags={r['tag'] for r in candidates if r['platform']=='android'}
+    for release in releases:
+        tag=release['tag_name']
+        if tag not in android_tags: continue
+        title,body,rows=version_page_update(release,candidates)
+        original=(release.get('body') or '').replace('\r\n','\n')
+        if body==original and title==release.get('name'): continue
+        with tempfile.TemporaryDirectory() as temp:
+            notes=Path(temp)/'notes.md'; notes.write_text(body,encoding='utf-8')
+            gh('release','edit',tag,'--repo',REPO,'--title',title,'--notes-file',str(notes),
+               '--latest' if tag==pointer[0] else '--latest=false')
+        after=api(f'repos/{REPO}/releases/tags/{tag}')
+        if (after.get('draft') or after.get('prerelease') or after['tag_name']!=tag or
+            (after.get('body') or '').replace('\r\n','\n')!=body or
+            after.get('name')!=title or asset_fingerprint(after)!=asset_fingerprint(release)):
+            raise ValueError(f'Version page or unchanged asset verification failed: {tag}')
+        if legacy_pointer()!=pointer:
+            raise ValueError('Updating a version page changed the Android update pointer')
+        print(f'Updated {BASE}/tag/{tag}: '+', '.join(r['platform'] for r in rows))
 
 
 def previous_rows(body):
@@ -203,7 +281,8 @@ def main():
     existing=next((r for r in releases if r['tag_name']=='latest'),None)
     if existing and existing.get('assets'): raise ValueError('Managed catalog may not contain installer assets')
     prior=previous_rows(existing['body']) if existing else []
-    rows=choose(catalog_candidates(releases),prior)
+    candidates=catalog_candidates(releases)
+    rows=choose(candidates,prior)
     if not rows or 'android' not in {r['platform'] for r in rows}: raise ValueError('Catalog has no verified Android release')
     body=render(rows)
     if not args.apply:
@@ -218,7 +297,8 @@ def main():
     page=api(f'repos/{REPO}/releases/tags/latest')
     if page.get('draft') or page.get('assets') or previous_rows(page['body'])!=rows or repair_legacy_pointer()!=pointer:
         raise ValueError('Catalog publication or unchanged legacy Latest verification failed')
-    print(f'Published {BASE}/tag/latest; GitHub Latest unchanged: {pointer[0]}')
+    refresh_version_pages(releases,candidates,pointer)
+    print(f'Published {BASE}/tag/latest; GitHub Latest preserved: {pointer[0]}')
     print('Linked:', ', '.join(f"{r['platform']} {r['version']} ({r['mode']})" for r in rows))
 
 

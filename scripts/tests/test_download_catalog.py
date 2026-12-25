@@ -73,5 +73,38 @@ class TestCatalog(unittest.TestCase):
         with self.assertRaises(ValueError):
             catalog.recovery_android_candidate(index,[release('v0.2.1',catalog.NAMES['android'],'c'*64)],metadata)
 
+    def test_version_page_matches_only_its_version_and_preserves_notes(self):
+        android={**release('v0.2.2',catalog.NAMES['android'],'a'*64,body='Original release notes\r\n'),'name':'Oksana VPN Android 0.2.2'}
+        win=release('windows-v0.2.2',catalog.NAMES['windows_manual'],'b'*64,body='UNSIGNED manual installation only')
+        mac=release('macos-v0.2.3',catalog.NAMES['macos'],'c'*64)
+        rows=catalog.catalog_candidates([android,win,mac],metadata)
+        title,body,selected=catalog.version_page_update(android,rows)
+        self.assertEqual(title,'Oksana VPN 0.2.2')
+        self.assertEqual([r['platform'] for r in selected],['android','windows'])
+        self.assertIn('Original release notes',body)
+        self.assertNotIn('macos-v0.2.3',body)
+        self.assertIn('windows-v0.2.2',body)
+        self.assertIn('Без подписи',body)
+        self.assertEqual(catalog.version_page_update({**android,'body':body,'name':title},rows),(title,body,selected))
+        matching_mac=release('macos-v0.2.2',catalog.NAMES['macos'],'d'*64)
+        updated=catalog.catalog_candidates([android,win,mac,matching_mac],metadata)
+        _,body2,selected2=catalog.version_page_update({**android,'body':body,'name':title},updated)
+        self.assertEqual([r['platform'] for r in selected2],['android','windows','macos'])
+        self.assertEqual(body2.count(catalog.VERSION_START),1)
+        self.assertIn('Original release notes',body2)
+        self.assertIn('macos-v0.2.2',body2)
+
+    def test_version_page_rejects_removed_changed_or_corrupt_managed_assets(self):
+        android=release('v1.0.0',catalog.NAMES['android'],'a'*64,body='notes')
+        win=release('windows-v1.0.0',catalog.NAMES['windows'],'b'*64)
+        rows=catalog.catalog_candidates([android,win],metadata)
+        title,body,_=catalog.version_page_update(android,rows)
+        with self.assertRaises(ValueError):
+            catalog.version_page_update({**android,'body':body},rows[:1])
+        with self.assertRaises(ValueError):
+            catalog.version_page_update({**android,'body':body},[rows[0],{**rows[1],'sha256':'c'*64}])
+        with self.assertRaises(ValueError):
+            catalog.version_page_update({**android,'body':body.replace(catalog.VERSION_END,'')},rows)
+
 
 if __name__=='__main__': unittest.main()
