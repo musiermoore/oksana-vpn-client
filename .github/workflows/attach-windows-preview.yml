@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   attach:
-    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    if: github.repository == 'musiermoore/oksana-vpn-client' && github.ref == 'refs/heads/main' && (github.actor == github.repository_owner || contains(fromJSON(vars.OKSANA_RELEASE_ACTOR_IDS || '[]'), github.actor_id))
     runs-on: ubuntu-latest
     permissions:
       contents: write

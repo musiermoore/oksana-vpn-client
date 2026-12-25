@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   refresh:
-    if: github.repository == 'musiermoore/oksana-vpn-client' && github.actor == github.repository_owner && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || startsWith(github.event.release.tag_name, 'macos-v'))
+    if: github.repository == 'musiermoore/oksana-vpn-client' && (github.actor == github.repository_owner || contains(fromJSON(vars.OKSANA_RELEASE_ACTOR_IDS || '[]'), github.actor_id)) && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || startsWith(github.event.release.tag_name, 'macos-v'))
     runs-on: ubuntu-latest
     concurrency:
       group: oksana-update-feed-publication

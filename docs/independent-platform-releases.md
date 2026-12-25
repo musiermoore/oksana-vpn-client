@@ -4,6 +4,8 @@ One source repository, one `app/pubspec.yaml` semantic version, one release buil
 
 ## Build and publish
 
+Release workflows are restricted to the repository owner and explicitly authorized collaborators with GitHub write access. The owner manages the repository Actions variable `OKSANA_RELEASE_ACTOR_IDS` as a JSON array of numeric GitHub user IDs encoded as strings (not changeable usernames). An empty or unset list allows only the owner. This is a release workflow gate, not a replacement for GitHub repository and branch permissions; restrict write access to trusted maintainers. Keep all existing source, signing and publication checks.
+
 Version-specific human-readable notes for 0.2.2 are in [Android](releases/0.2.2-android.md), [Windows](releases/0.2.2-windows.md) and [macOS](releases/0.2.2-macos.md); preserve signing and manual-distribution caveats when using them in the GitHub release description. Before publishing, verify a build-only Android and Windows run from the exact reviewed main commit. Local debug/portable artifacts are not production update assets.
 
 In GitHub Actions, open **Build and release Oksana VPN** → **Run workflow** on `main`:

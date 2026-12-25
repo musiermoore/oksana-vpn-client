@@ -35,7 +35,7 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.actor == github.repository_owner
+    if: (github.actor == github.repository_owner || contains(fromJSON(vars.OKSANA_RELEASE_ACTOR_IDS || '[]'), github.actor_id))
     runs-on: ubuntu-latest
     outputs:
       platform: ${{ steps.version.outputs.platform }}
