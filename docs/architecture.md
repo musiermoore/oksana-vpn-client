@@ -17,11 +17,17 @@
 - Dark background `#0C1222`, surface `#11192D`, text `#F2F5FB`, secondary `#A9B5C9`, border `#22304A`.
 - Material 3, закруглённые карточки, адаптивная раскладка; активный статус подписки, срок и иконка выделяются зелёным в обеих темах. Карточка достаточности средств на следующее продление не отображается; баланс, скидка, лимиты и расход трафика сохраняются. Диалоги выхода без сохранения изменений маршрутизации имеют одинаковые кнопки «Остаться» и «Выйти».
 
+Profile flag emoji use the shared platform-independent vector painter for supported country codes, including Kazakhstan (`🇰🇿`); unsupported region codes retain the generic flag fallback.
+
 ## Subscription API and state
 
 Main endpoint: `https://connect.oksana1984.ru/app?token=<UUID>` (build-time `SUBSCRIPTION_ENDPOINT`); Oksana account API: `https://api.oksana1984.ru/api/v1` (`AUTH_API_BASE_URL`). The built-in Free source is `https://connect.oksana1984.ru/free`; it always exists, updates automatically and cannot be removed or replaced. Guest mode chooses Free explicitly even offline. Do not select another source when Free is unavailable.
 
 Main returns Xray JSON profiles with fields such as `remarks`, `inbounds`, `outbounds`, `routing`, and `dns`. Local proxy inbounds normally listen at loopback ports 10808 (SOCKS), 10809 (HTTP). Runtime-specific transformations preserve unrelated routing, balancer and outbound settings. Third-party HTTPS subscriptions as well as local VLESS/VMess/Trojan links, JSON and key lists can coexist with Main and Free. Local imports from pasted text, clipboard, file and QR image are processed locally.
+
+Subscription and routing-resource HTTP requests identify the installed app as `OksanaVPN-Client/<major.minor.patch>` (e.g. `OksanaVPN-Client/0.2.3`). Version comes from Android package metadata or the Flutter manifest bundled with the running release; if metadata is unavailable the product name is sent alone. This is a product/version string only, not a persistent device identifier. No token, account, device ID, or subscription slug is encoded in it; the server knows the requested subscription from its route.
+
+Subscription response metadata uses `profile-title` (UTF-8 in `base64:<value>` for non-ASCII text), `profile-update-interval` (hours, 1–168), `profile-web-page-url` (website), `bot-url` (`telegram-url` / `profile-telegram-url` are aliases), `announce-url` (channel), `support-url`, `subscription-userinfo` (`upload`, `download`, `total` in bytes; `expire` Unix epoch seconds), `x-subscription-devices-limit`, and `x-subscription-devices-used`. External titles are provider-defined; Main and Free retain their fixed user-facing names. URL actions validate HTTP(S) links and open them only when tapped. Other custom headers have no automatic UI or tracking behavior in the client.
 
 UUID and URLs containing credentials are sensitive. Platform secure storage holds authentication, settings and a bounded last-good cache scoped to the exact source identity. The cache accepts nonempty validated results and is used only after eligible transient network failures, never to extend an expired/denied subscription. No raw profiles, credentials or URLs in diagnostic reports. Confirm backend logging/retention with its owner; this repository neither verifies nor changes backend logging policy.
 

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 /// Replaces Windows' regional-indicator text fallback with a small vector flag
@@ -117,6 +119,7 @@ class _FlagPainter extends CustomPainter {
         'IS',
         'IT',
         'JP',
+        'KZ',
         'NL',
         'NO',
         'PL',
@@ -210,6 +213,8 @@ class _FlagPainter extends CustomPainter {
         _fill(canvas, bounds, Colors.white);
         canvas.drawCircle(Offset(size.width / 2, size.height / 2),
             size.height * .27, Paint()..color = const Color(0xffbc002d));
+      case 'KZ':
+        _kazakhstan(canvas, size);
       case 'CH':
         _fill(canvas, bounds, const Color(0xffd52b1e));
         _centerCross(canvas, size, Colors.white);
@@ -323,6 +328,61 @@ class _FlagPainter extends CustomPainter {
         canvas,
         Rect.fromLTWH(0, size.height * .4, size.width, size.height * .2),
         color);
+  }
+
+  static void _kazakhstan(Canvas canvas, Size size) {
+    const sky = Color(0xff00abc2);
+    const gold = Color(0xffffec2d);
+    final paint = Paint()..color = gold;
+    final w = size.width;
+    final h = size.height;
+    _fill(canvas, Offset.zero & size, sky);
+
+    // Simplify the national ornament, sun and steppe eagle so they stay
+    // recognizable at the same small sizes as the other painted flags.
+    for (final y in [.13, .32, .51, .70, .89]) {
+      final ornament = Path()
+        ..moveTo(w * .106, h * (y - .10))
+        ..quadraticBezierTo(w * .185, h * (y - .045), w * .106, h * y)
+        ..quadraticBezierTo(w * .185, h * (y + .045), w * .106, h * (y + .10))
+        ..quadraticBezierTo(w * .027, h * (y + .045), w * .106, h * y)
+        ..quadraticBezierTo(w * .027, h * (y - .045), w * .106, h * (y - .10))
+        ..close();
+      canvas.drawPath(ornament, paint);
+    }
+
+    final sun = Offset(w * .60, h * .33);
+    canvas.drawCircle(sun, h * .116, paint);
+    canvas.save();
+    canvas.translate(sun.dx, sun.dy);
+    for (var ray = 0; ray < 16; ray++) {
+      final rayPath = Path()
+        ..moveTo(-h * .025, -h * .126)
+        ..lineTo(0, -h * .196)
+        ..lineTo(h * .025, -h * .126)
+        ..close();
+      canvas.drawPath(rayPath, paint);
+      canvas.rotate(math.pi / 8);
+    }
+    canvas.restore();
+
+    final eagle = Path()
+      ..moveTo(w * .34, h * .54)
+      ..quadraticBezierTo(w * .41, h * .72, w * .55, h * .69)
+      ..lineTo(w * .58, h * .77)
+      ..lineTo(w * .56, h * .83)
+      ..lineTo(w * .65, h * .83)
+      ..lineTo(w * .62, h * .77)
+      ..lineTo(w * .65, h * .69)
+      ..quadraticBezierTo(w * .79, h * .72, w * .86, h * .54)
+      ..quadraticBezierTo(w * .78, h * .62, w * .65, h * .61)
+      ..lineTo(w * .63, h * .57)
+      ..lineTo(w * .64, h * .54)
+      ..lineTo(w * .60, h * .55)
+      ..lineTo(w * .57, h * .61)
+      ..quadraticBezierTo(w * .43, h * .62, w * .34, h * .54)
+      ..close();
+    canvas.drawPath(eagle, paint);
   }
 
   static void _diamond(Canvas canvas, Size size, Color color) {
