@@ -251,7 +251,6 @@ class MainActivity : FlutterActivity() {
                         packageManager.queryIntentActivities(query, 0)
                             .distinctBy { it.activityInfo.packageName }
                             .map { mapOf("id" to it.activityInfo.packageName, "name" to it.loadLabel(packageManager).toString()) }
-                            .sortedBy { it["name"]?.lowercase() }
                     }
                     handler.post {
                         apps.fold({ result.success(it) }, { result.error("apps", null, null) })

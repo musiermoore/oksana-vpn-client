@@ -243,7 +243,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 10));
     expect(runtime.connected, ['Free slow']);
-    await tester.tap(find.byTooltip('Настройки'));
+    await tester.tap(find.text('Настройки').first);
     await tester.pumpAndSettle();
     for (final name in [
       'Самый быстрый сервер',

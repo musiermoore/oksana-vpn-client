@@ -57,8 +57,15 @@ class WindowsVpnRuntime
 
   static const _catalog = MethodChannel('oksanavpn/vpn_runtime');
 
+  Future<List<VpnApplication>>? _catalogRequest;
+
   @override
-  Future<List<VpnApplication>> installedApplications() async {
+  Future<List<VpnApplication>> installedApplications() =>
+      _catalogRequest ??= _readApplications().whenComplete(() {
+        _catalogRequest = null;
+      });
+
+  Future<List<VpnApplication>> _readApplications() async {
     final entries =
         await _catalog.invokeListMethod<Object?>('listWindowsApplications');
     return (entries ?? const [])

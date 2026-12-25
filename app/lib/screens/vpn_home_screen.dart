@@ -37,6 +37,7 @@ import '../widgets/brand_header.dart';
 import '../widgets/app_update_checker.dart';
 import '../widgets/platform_emoji.dart';
 import 'settings_screen.dart';
+import 'settings_page_route.dart';
 import 'subscription_screen.dart';
 
 const _freeSubscriptionKey = 'external:$freeSubscriptionUrl';
@@ -143,6 +144,15 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   final _quickActions = SystemQuickActions();
   bool _connectionDesired = false;
   bool _connectionOperation = false;
+  int? _preparingGeneration;
+  bool get _preparing =>
+      _preparingGeneration == _intentGeneration &&
+      _connectionDesired &&
+      !_choosingFastest &&
+      !_recovery.pending &&
+      _runtime.snapshot.phase != VpnRuntimePhase.running &&
+      _runtime.snapshot.phase != VpnRuntimePhase.stopping;
+
   bool _choosingFastest = false;
   bool _recoveringConnection = false;
   int _intentGeneration = 0;
@@ -1262,8 +1272,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   bool _sameConnectionPreferences(
           _ConnectionPreferences active, _ConnectionPreferences saved) =>
       active.mode == saved.mode &&
-      _canonicalRoutingSettings(active.routing) ==
-          _canonicalRoutingSettings(saved.routing) &&
+      (identical(active.routing, saved.routing) ||
+          _canonicalRoutingSettings(active.routing) ==
+              _canonicalRoutingSettings(saved.routing)) &&
       active.dns.encode() == saved.dns.encode() &&
       active.socks.encode() == saved.socks.encode() &&
       active.policy.encode() == saved.policy.encode() &&
@@ -1408,10 +1419,14 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     }
     _armConnectionIntent(selectedProfile);
     final generation = _intentGeneration;
-    _connectionOperation = true;
-    _publishQuickActions();
+    setState(() {
+      _connectionOperation = true;
+      _preparingGeneration = generation;
+    });
     try {
+      _publishQuickActions();
       await _invalidateAndroidQuickConnect();
+      if (!_validIntent(generation)) return;
       var profile = selectedProfile;
       if (_effectivePreferences.policy.fastest &&
           _runtime is VpnConnectivityProbe) {
@@ -1434,6 +1449,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       _recordConnectionError(error);
     } finally {
       _connectionOperation = false;
+      if (_preparingGeneration == generation) _preparingGeneration = null;
       if (mounted) setState(() => _choosingFastest = false);
       _publishQuickActions();
       if (_validIntent(generation) &&
@@ -2194,8 +2210,60 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     );
   }
 
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _reconnectNotice;
+
+  void _showReconnectNotice() {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    if (_reconnectNotice != null) messenger.removeCurrentSnackBar();
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final media = MediaQuery.of(context);
+    final homeVisible = ModalRoute.of(context)?.isCurrent ?? false;
+    final compactNavigation = homeVisible && media.size.width < 1180;
+    final width = (media.size.width - 32).clamp(0.0, 520.0);
+    final horizontal = (media.size.width - width) / 2;
+    final controller = messenger.showSnackBar(SnackBar(
+      key: const ValueKey('reconnect-settings-notice'),
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(seconds: 5),
+      dismissDirection: DismissDirection.horizontal,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      padding: EdgeInsets.zero,
+      margin: EdgeInsets.fromLTRB(horizontal, 0, horizontal,
+          16 + media.viewPadding.bottom + (compactNavigation ? 54 : 0)),
+      content: Container(
+        key: const ValueKey('reconnect-settings-card'),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: theme.cardTheme.color ?? colors.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: colors.outline),
+        ),
+        child: Row(children: [
+          Icon(Icons.info_outline_rounded, color: colors.primary),
+          const SizedBox(width: 12),
+          Expanded(
+              child: Text(_reconnectSettingsMessage,
+                  style: theme.textTheme.bodyMedium
+                      ?.copyWith(color: colors.onSurface))),
+        ]),
+      ),
+    ));
+    _reconnectNotice = controller;
+    controller.closed.then((_) {
+      if (identical(_reconnectNotice, controller)) _reconnectNotice = null;
+    });
+  }
+
+  void _selectProfileTab() {
+    if (_selectedTab != 2) setState(() => _selectedTab = 2);
+  }
+
   void _showMessage(String message) {
     if (!mounted) return;
+    _reconnectNotice = null;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
@@ -2303,7 +2371,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       if (_hasPendingConnectionSettings &&
           (_runtime.snapshot.phase == VpnRuntimePhase.running ||
               _connectionDesired)) {
-        _showMessage(_reconnectSettingsMessage);
+        _showReconnectNotice();
       } else if (_runtime.snapshot.phase == VpnRuntimePhase.running) {
         _showMessage('Настройки сохранены. Переподключение не требуется.');
       } else {
@@ -2346,7 +2414,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
 
   void _openSettings() {
     Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
+      settingsPageRoute<void>(
+        context,
         builder: (_) => SettingsScreen(
           vpnMode: _selectedMode,
           currentVpnMode: () => _selectedMode,
@@ -2369,6 +2438,10 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
           localSocksAuthSettings: _localSocksAuthSettings,
           currentLocalSocksAuthSettings: () => _localSocksAuthSettings,
           onLocalSocksAuthSettingsChanged: _changeLocalSocksAuthSettings,
+          onOpenProfile: () {
+            Navigator.of(context).pop();
+            _selectProfileTab();
+          },
           onManageSubscriptions: () {
             Navigator.of(context).pop();
             setState(() => _selectedTab = 1);
@@ -2405,7 +2478,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
         final state = runtimeSnapshot.data ?? _runtime.snapshot;
         final phase = state.phase;
         _publishQuickActions();
-        final isBusy = phase == VpnRuntimePhase.starting ||
+        final isBusy = _preparing || phase == VpnRuntimePhase.starting ||
             phase == VpnRuntimePhase.stopping;
         final isRunning = phase == VpnRuntimePhase.running;
 
@@ -2435,7 +2508,6 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
 
               final header = _buildShellHeader(
                 desktop: isDesktop,
-                settingsEnabled: !isBusy && !_switchingServer,
               );
               if (isDesktop) {
                 return SafeArea(
@@ -2445,7 +2517,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                       Expanded(
                         child: Row(
                           children: [
-                            _buildDesktopSidebar(background: colors.surface),
+                            _buildDesktopSidebar(background: colors.surface, settingsEnabled: !isBusy && !_switchingServer),
                             Expanded(
                               child: Padding(
                                 padding:
@@ -2522,12 +2594,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                                       ),
                                       const SizedBox(width: 4),
                                       _CompactNavItem(
-                                        icon: Icons.person_outline_rounded,
-                                        selectedIcon: Icons.person_rounded,
-                                        label: 'Профиль',
-                                        selected: _selectedTab == 2,
-                                        onTap: () =>
-                                            setState(() => _selectedTab = 2),
+                                        icon: Icons.settings_outlined,
+                                        selectedIcon: Icons.settings_rounded,
+                                        label: 'Настройки',
+                                        selected: false,
+                                        onTap: !isBusy && !_switchingServer ? _openSettings : null,
                                       ),
                                     ],
                                   ),
@@ -2551,7 +2622,6 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   /// Fixed shared header on the three main tabs, independent of their scroll.
   Widget _buildShellHeader({
     required bool desktop,
-    required bool settingsEnabled,
   }) =>
       Material(
         key: const ValueKey('main-shell-header'),
@@ -2570,16 +2640,19 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                 ),
               ),
               IconButton(
-                tooltip: 'Настройки',
-                onPressed: settingsEnabled ? _openSettings : null,
-                icon: const Icon(Icons.settings_outlined),
+                tooltip: 'Профиль',
+                onPressed: _selectProfileTab,
+                icon: Icon(_selectedTab == 2
+                    ? Icons.person_rounded
+                    : Icons.person_outline_rounded),
               ),
             ],
           ),
         ),
       );
 
-  Widget _buildDesktopSidebar({required Color background}) {
+  Widget _buildDesktopSidebar(
+      {required Color background, required bool settingsEnabled}) {
     final colors = Theme.of(context).colorScheme;
     return Container(
       width: 240,
@@ -2606,11 +2679,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
             onTap: () => setState(() => _selectedTab = 1),
           ),
           _DesktopNavItem(
-            icon: Icons.person_outline_rounded,
-            selectedIcon: Icons.person_rounded,
-            label: 'Профиль',
-            selected: _selectedTab == 2,
-            onTap: () => setState(() => _selectedTab = 2),
+            icon: Icons.settings_outlined,
+            selectedIcon: Icons.settings_rounded,
+            label: 'Настройки',
+            selected: false,
+            onTap: settingsEnabled ? _openSettings : null,
           ),
         ],
       ),
@@ -2692,7 +2765,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                     const AppUpdateBanner(),
                     const SizedBox(height: 40),
                     _PowerControl(
-                      phase: state.phase,
+                      phase: _preparing ? VpnRuntimePhase.starting : state.phase,
                       enabled: !isBusy &&
                           ((_recoveringConnection && _connectionDesired) ||
                               (!_switchingServer &&
@@ -2880,6 +2953,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   String _connectionHeadline(VpnRuntimeSnapshot state) {
     if (_choosingFastest) return 'Выбираем быстрый сервер…';
     if (_recovery.pending || _recoveringConnection) return 'Переподключение…';
+    if (_preparing && state.phase != VpnRuntimePhase.starting) {
+      return 'Подготовка подключения…';
+    }
     if (_switchingServer) return 'Подключается';
     return switch (state.phase) {
       VpnRuntimePhase.starting => 'Подключается',
@@ -2898,66 +2974,102 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   }) {
     final theme = Theme.of(context);
     final canConnect = _runtime.supports(_selectedMode);
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(10, 0, 10, 72),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (showModeSelector) ...[
-            Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 8),
-              child: Center(child: _desktopModeSelector()),
-            ),
-          ],
-          const AppUpdateBanner(),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 40, 16, 8),
-            child: Column(
-              children: [
-                _PowerControl(
-                  phase: state.phase,
-                  enabled: !isBusy &&
-                      ((_recoveringConnection && _connectionDesired) ||
-                          (!_switchingServer &&
-                              !_pinging &&
-                              canConnect &&
-                              (isRunning || _selectedProfile != null))),
-                  onPressed: _toggleConnection,
+    return CustomScrollView(
+      key: const PageStorageKey('home-connection-scroll'),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          sliver: SliverToBoxAdapter(
+              child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (showModeSelector) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 8, bottom: 8),
+                  child: Center(child: _desktopModeSelector()),
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  _connectionHeadline(state),
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: state.phase == VpnRuntimePhase.error
-                        ? theme.colorScheme.error
-                        : theme.colorScheme.onSurface,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                if (_lastDiagnostic != null ||
-                    state.phase == VpnRuntimePhase.error)
-                  _connectionError(state),
-                const SizedBox(height: 8),
-                _desktopSelectedProfileName(theme),
-                if (isRunning) _connectionCheckButton(),
-                if (isRunning && _hasPendingConnectionSettings)
-                  _pendingSettingsNotice(theme),
               ],
+              const AppUpdateBanner(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 40, 16, 8),
+                child: Column(
+                  children: [
+                    RepaintBoundary(
+                        child: _PowerControl(
+                      phase: _preparing ? VpnRuntimePhase.starting : state.phase,
+                      enabled: !isBusy &&
+                          ((_recoveringConnection && _connectionDesired) ||
+                              (!_switchingServer &&
+                                  !_pinging &&
+                                  canConnect &&
+                                  (isRunning || _selectedProfile != null))),
+                      onPressed: _toggleConnection,
+                    )),
+                    const SizedBox(height: 12),
+                    Text(
+                      _connectionHeadline(state),
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: state.phase == VpnRuntimePhase.error
+                            ? theme.colorScheme.error
+                            : theme.colorScheme.onSurface,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (_lastDiagnostic != null ||
+                        state.phase == VpnRuntimePhase.error)
+                      _connectionError(state),
+                    const SizedBox(height: 8),
+                    _desktopSelectedProfileName(theme),
+                    if (isRunning) _connectionCheckButton(),
+                    if (isRunning && _hasPendingConnectionSettings)
+                      _pendingSettingsNotice(theme),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              _buildSelectedSubscriptionPanel(
+                canRefresh: _canRefreshSubscriptions,
+                configurationsEnabled:
+                    !isBusy && !_switchingServer && !_pinging,
+                isRunning: isRunning,
+                includeConfigurations: false,
+              ),
+            ],
+          )),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          sliver: DecoratedSliver(
+            decoration: BoxDecoration(
+              color: theme.cardTheme.color ?? theme.colorScheme.surface,
+              border: Border(
+                left: BorderSide(color: theme.colorScheme.outline),
+                right: BorderSide(color: theme.colorScheme.outline),
+                bottom: BorderSide(color: theme.colorScheme.outline),
+              ),
+              borderRadius:
+                  const BorderRadius.vertical(bottom: Radius.circular(18)),
+            ),
+            sliver: SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+              sliver: _configurationSliver(
+                enabled: !isBusy && !_switchingServer && !_pinging,
+                isRunning: isRunning,
+              ),
             ),
           ),
-          const SizedBox(height: 12),
-          _buildSelectedSubscriptionPanel(
-            canRefresh: _canRefreshSubscriptions,
-            configurationsEnabled: !isBusy && !_switchingServer && !_pinging,
-            isRunning: isRunning,
-          ),
-        ],
-      ),
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 72)),
+      ],
     );
   }
 
+  List<SubscriptionProfile>? _sortedProfilesSource;
+  List<List<SubscriptionProfile>>? _sortedGroupsCache;
+
   List<List<SubscriptionProfile>> _sortedProfileGroups() {
+    if (identical(_sortedProfilesSource, _profiles)) return _sortedGroupsCache!;
     final grouped = <String, List<SubscriptionProfile>>{};
     final firstGroupIndex = <String, int>{};
     for (var i = 0; i < _profiles.length; i++) {
@@ -3006,7 +3118,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
         return a.index.compareTo(b.index);
       });
     }
-    return groups;
+    _sortedProfilesSource = _profiles;
+    return _sortedGroupsCache = groups;
   }
 
   SubscriptionProfile _groupMetadataProfile(
@@ -3033,58 +3146,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
             child: Text(_emptySubscriptionMessage()),
           ),
         if (favorites.isNotEmpty) ...[
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Material(
-              color: Colors.transparent,
-              borderRadius: BorderRadius.circular(12),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(12),
-                splashFactory: NoSplash.splashFactory,
-                mouseCursor: SystemMouseCursors.click,
-                overlayColor: WidgetStateProperty.resolveWith((states) {
-                  final colors = Theme.of(context).colorScheme;
-                  if (states.contains(WidgetState.pressed)) {
-                    return colors.primary.withValues(alpha: 0.08);
-                  }
-                  if (states.contains(WidgetState.hovered)) {
-                    return colors.onSurface.withValues(alpha: 0.045);
-                  }
-                  if (states.contains(WidgetState.focused)) {
-                    return colors.primary.withValues(alpha: 0.05);
-                  }
-                  return Colors.transparent;
-                }),
-                onTap: () =>
-                    setState(() => _favoritesExpanded = !_favoritesExpanded),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                  child: Row(children: [
-                    Icon(Icons.star_rounded,
-                        size: 17, color: Theme.of(context).colorScheme.primary),
-                    const SizedBox(width: 6),
-                    Text('Избранное',
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodyMedium
-                            ?.copyWith(fontWeight: FontWeight.w600)),
-                    const Spacer(),
-                    Text('${favorites.length}',
-                        style: Theme.of(context).textTheme.labelSmall),
-                    const SizedBox(width: 6),
-                    Icon(
-                      _favoritesExpanded
-                          ? Icons.expand_less
-                          : Icons.expand_more,
-                      size: 18,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ]),
-                ),
-              ),
-            ),
-          ),
+          _favoritesHeader(favorites.length),
           if (_favoritesExpanded)
             ..._configurationRows(
               favorites,
@@ -3130,16 +3192,134 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     );
   }
 
+  Widget _favoritesHeader(int count) => Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            splashFactory: NoSplash.splashFactory,
+            mouseCursor: SystemMouseCursors.click,
+            overlayColor: WidgetStateProperty.resolveWith((states) {
+              final colors = Theme.of(context).colorScheme;
+              if (states.contains(WidgetState.pressed)) {
+                return colors.primary.withValues(alpha: 0.08);
+              }
+              if (states.contains(WidgetState.hovered)) {
+                return colors.onSurface.withValues(alpha: 0.045);
+              }
+              if (states.contains(WidgetState.focused)) {
+                return colors.primary.withValues(alpha: 0.05);
+              }
+              return Colors.transparent;
+            }),
+            onTap: () =>
+                setState(() => _favoritesExpanded = !_favoritesExpanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(children: [
+                Icon(Icons.star_rounded,
+                    size: 17, color: Theme.of(context).colorScheme.primary),
+                const SizedBox(width: 6),
+                Text('Избранное',
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodyMedium
+                        ?.copyWith(fontWeight: FontWeight.w600)),
+                const Spacer(),
+                Text('$count', style: Theme.of(context).textTheme.labelSmall),
+                const SizedBox(width: 6),
+                Icon(
+                  _favoritesExpanded ? Icons.expand_less : Icons.expand_more,
+                  size: 18,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ]),
+            ),
+          ),
+        ),
+      );
+
+  // Flatten the visible groups into independently built sliver children.
+  Widget _configurationSliver(
+      {required bool enabled, required bool isRunning}) {
+    final entries = <WidgetBuilder>[];
+    void addRows(List<SubscriptionProfile> profiles) {
+      for (var i = 0; i < profiles.length; i++) {
+        final profile = profiles[i];
+        final first = i == 0;
+        entries.add((context) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: _configurationRows([profile],
+                  enabled: enabled,
+                  favoriteEnabled: !_savingFavorites,
+                  isRunning: isRunning,
+                  first: first),
+            ));
+      }
+    }
+
+    final favorites = _profiles.where(_isFavorite).toList()
+      ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
+    if (_profiles.isEmpty) {
+      entries.add((_) => Padding(
+            padding: const EdgeInsets.only(top: 12, bottom: 4),
+            child: Text(_emptySubscriptionMessage()),
+          ));
+    }
+    if (favorites.isNotEmpty) {
+      entries.add((_) => _favoritesHeader(favorites.length));
+      if (_favoritesExpanded) addRows(favorites);
+      entries.add((_) => const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Divider(height: 1, thickness: 1, color: Color(0xFFE7E7EA)),
+          ));
+    }
+    final groups = _sortedProfileGroups();
+    if (groups.length == 1 && groups.single.first.groupKey == 'ungrouped') {
+      addRows(groups.single);
+    } else {
+      for (var i = 0; i < groups.length; i++) {
+        final group = groups[i];
+        final first = _groupMetadataProfile(group);
+        final gap = i == 0;
+        entries.add((_) => Padding(
+              padding: EdgeInsets.only(top: 8, bottom: gap ? 0 : 8),
+              child: gap
+                  ? const SizedBox.shrink()
+                  : const Divider(
+                      height: 1, thickness: 1, color: Color(0xFFE7E7EA)),
+            ));
+        entries.add((_) => _configurationGroup(group,
+            enabled: enabled,
+            favoriteEnabled: !_savingFavorites,
+            isRunning: isRunning,
+            includeRows: false));
+        if (_expandedServerGroups[first.groupKey] ??
+            first.groupExpandedByDefault) {
+          addRows(group);
+        }
+      }
+    }
+    return SliverList(
+        delegate: SliverChildBuilderDelegate(
+      (context, index) => entries[index](context),
+      childCount: entries.length,
+    ));
+  }
+
   List<Widget> _configurationRows(
     List<SubscriptionProfile> profiles, {
     required bool enabled,
     required bool favoriteEnabled,
     required bool isRunning,
     double indent = 0,
+    bool first = true,
   }) =>
       [
         for (var i = 0; i < profiles.length; i++) ...[
-          SizedBox(height: i == 0 ? 8 : 4),
+          SizedBox(height: i == 0 && first ? 8 : 4),
           Padding(
             padding: EdgeInsets.only(left: indent),
             child: _ServerOption(
@@ -3168,6 +3348,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     required bool enabled,
     required bool favoriteEnabled,
     required bool isRunning,
+    bool includeRows = true,
   }) {
     final first = _groupMetadataProfile(profiles);
     final key = first.groupKey;
@@ -3258,7 +3439,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
           );
         },
       ),
-      if (expanded)
+      if (expanded && includeRows)
         ..._configurationRows(
           profiles,
           enabled: enabled,
@@ -3394,6 +3575,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     required bool configurationsEnabled,
     required bool isRunning,
     double bottomPadding = 14,
+    bool includeConfigurations = true,
   }) {
     final theme = Theme.of(context);
     final metadata = _metadataFor(_activeSubscriptionKey);
@@ -3403,8 +3585,12 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
 
     return Card(
       margin: EdgeInsets.zero,
+      shape: includeConfigurations ? null : RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        side: BorderSide(color: theme.colorScheme.outline),
+      ),
       child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPadding),
+        padding: EdgeInsets.fromLTRB(16, 12, 16, includeConfigurations ? bottomPadding : 0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -3554,10 +3740,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
             ],
             const SizedBox(height: 8),
             const Divider(height: 1),
-            _buildConfigurationList(
-              enabled: configurationsEnabled,
-              isRunning: isRunning,
-            ),
+            if (includeConfigurations)
+              _buildConfigurationList(
+                enabled: configurationsEnabled,
+                isRunning: isRunning,
+              ),
           ],
         ),
       ),
@@ -4373,7 +4560,7 @@ class _DesktopNavItem extends StatefulWidget {
   final IconData selectedIcon;
   final String label;
   final bool selected;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   State<_DesktopNavItem> createState() => _DesktopNavItemState();
@@ -4390,7 +4577,7 @@ class _DesktopNavItemState extends State<_DesktopNavItem> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
       child: MouseRegion(
-        onEnter: (_) => setState(() => _hovered = true),
+        onEnter: (_) => setState(() => _hovered = widget.onTap != null),
         onExit: (_) => setState(() => _hovered = false),
         child: Material(
           color: widget.selected
@@ -4401,10 +4588,13 @@ class _DesktopNavItemState extends State<_DesktopNavItem> {
           borderRadius: BorderRadius.circular(12),
           child: InkWell(
             onTap: widget.onTap,
-            mouseCursor: SystemMouseCursors.click,
+            mouseCursor: widget.onTap == null
+                ? SystemMouseCursors.basic
+                : SystemMouseCursors.click,
             borderRadius: BorderRadius.circular(12),
             child: Semantics(
               button: true,
+              enabled: widget.onTap != null,
               selected: widget.selected,
               label: widget.label,
               child: Padding(
@@ -4453,7 +4643,7 @@ class _CompactNavItem extends StatefulWidget {
   final IconData selectedIcon;
   final String label;
   final bool selected;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   State<_CompactNavItem> createState() => _CompactNavItemState();
@@ -4475,15 +4665,19 @@ class _CompactNavItemState extends State<_CompactNavItem> {
     return Semantics(
       label: widget.label,
       button: true,
+      enabled: widget.onTap != null,
       selected: widget.selected,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
           onTap: widget.onTap,
           onHover: (hovered) {
-            if (_hovered != hovered) setState(() => _hovered = hovered);
+            if (_hovered != hovered && widget.onTap != null)
+              setState(() => _hovered = hovered);
           },
-          mouseCursor: SystemMouseCursors.click,
+          mouseCursor: widget.onTap == null
+              ? SystemMouseCursors.basic
+              : SystemMouseCursors.click,
           borderRadius: BorderRadius.circular(20),
           splashColor: Colors.transparent,
           highlightColor: Colors.transparent,

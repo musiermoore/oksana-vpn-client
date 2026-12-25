@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 
 import '../models/vpn_routing_settings.dart';
 import '../vpn/vpn_runtime.dart';
+import 'application_catalog.dart';
 
 /// Global Windows TUN process selection. App choices are paths, not separate
 /// rules. The catalog is only accessed while this screen is open.
@@ -31,13 +32,11 @@ class _WindowsApplicationProxyScreenState
     extends State<WindowsApplicationProxyScreen> {
   late PerAppProxyMode _mode =
       widget.settings.windowsAppProxy?.mode ?? PerAppProxyMode.off;
-  late final _selected = <String, String>{
-    for (final path in WindowsAppProxySettings.normalizedPaths(
-        widget.settings.windowsAppProxy?.paths ?? const []))
-      path.toLowerCase(): path,
-  };
-  final _catalog = <String, VpnApplication>{};
-  final _icons = <String, Future<Uint8List?>>{};
+  late final _selected = Map.of(_originalSelection);
+  final _index = ApplicationCatalog();
+  Map<String, VpnApplication> get _catalog => _index.entries;
+  final _manual = <String>{};
+  late final _icons = ApplicationIcons((id) async => widget.loadIcon?.call(id));
   final _search = TextEditingController();
   bool _loading = false;
   bool _failed = false;
@@ -50,15 +49,16 @@ class _WindowsApplicationProxyScreenState
   PerAppProxyMode get _savedMode =>
       widget.settings.windowsAppProxy?.mode ?? PerAppProxyMode.off;
 
-  List<String> get _savedPaths => WindowsAppProxySettings.normalizedPaths(
+  late final _savedPaths = WindowsAppProxySettings.normalizedPaths(
       widget.settings.windowsAppProxy?.paths ?? const []);
 
-  List<String> get _currentPaths =>
-      WindowsAppProxySettings.normalizedPaths(_selected.values);
+  late final _originalSelection = {
+    for (final path in _savedPaths) path.toLowerCase(): path,
+  };
 
   bool get _hasUnsavedChanges =>
       _mode != _savedMode ||
-      !setEquals(_savedPaths.toSet(), _currentPaths.toSet());
+      !mapEquals(_originalSelection, _selected);
 
   static const _modes = [
     (PerAppProxyMode.bypass, 'Всё через ВПН, кроме выбранного'),
@@ -72,11 +72,13 @@ class _WindowsApplicationProxyScreenState
     for (final path in _selected.values) {
       _remember(path);
     }
+    _index.rebuild();
     _load();
   }
 
   @override
   void dispose() {
+    _icons.clear();
     _search.dispose();
     super.dispose();
   }
@@ -90,22 +92,24 @@ class _WindowsApplicationProxyScreenState
   }
 
   Future<void> _load() async {
-    if (_loading) return;
+    if (_loading || widget.loadApplications == null) return;
     setState(() {
       _loading = true;
       _failed = false;
     });
     try {
-      final entries = await (widget.loadApplications?.call() ??
-          Future.value(const <VpnApplication>[]));
+      final entries = await widget.loadApplications!();
       if (!mounted) return;
       setState(() {
         // Keep selected/missing executables and manually chosen files. Show
         // catalog casing without altering the previously selected paths.
+        _catalog.removeWhere((key, _) =>
+            !_selected.containsKey(key) && !_manual.contains(key));
         for (final entry in entries) {
           _remember(entry.id, name: entry.name);
         }
         _icons.clear();
+        _index.rebuild();
       });
     } catch (_) {
       if (mounted) setState(() => _failed = true);
@@ -120,14 +124,16 @@ class _WindowsApplicationProxyScreenState
           openFiles(acceptedTypeGroups: const [
             XTypeGroup(label: 'Исполняемые файлы', extensions: ['exe']),
           ]).then((files) => files.map((file) => file.path).toList()));
-      if (!mounted) return;
+      if (!mounted || paths.isEmpty) return;
       setState(() {
         for (final path in WindowsAppProxySettings.normalizedPaths(paths)) {
           _remember(path);
+          _manual.add(path.toLowerCase());
           if (_selected.length < 1024) {
             _selected[path.toLowerCase()] = path;
           }
         }
+        _index.rebuild();
       });
     } catch (_) {
       if (mounted) {
@@ -138,16 +144,8 @@ class _WindowsApplicationProxyScreenState
     }
   }
 
-  Future<Uint8List?> _icon(String path) async {
-    try {
-      return await widget.loadIcon?.call(path);
-    } catch (_) {
-      return null;
-    }
-  }
-
   Widget _appIcon(VpnApplication app) {
-    final future = _icons.putIfAbsent(app.id, () => _icon(app.id));
+    final future = _icons.get(app.id);
     return SizedBox.square(
       dimension: 32,
       child: FutureBuilder<Uint8List?>(
@@ -196,7 +194,7 @@ class _WindowsApplicationProxyScreenState
   }
 
   void _save() {
-    final selected = _currentPaths;
+    final selected = WindowsAppProxySettings.normalizedPaths(_selected.values);
     if (_mode == PerAppProxyMode.on && selected.isEmpty) return;
     final original = widget.settings;
     if (!_hasUnsavedChanges && original.windowsAppProxy != null) {
@@ -229,16 +227,7 @@ class _WindowsApplicationProxyScreenState
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final query = _search.text.trim().toLowerCase();
-    final entries = _catalog.values
-        .where((app) =>
-            (!_selectedOnly || _selected.containsKey(app.id.toLowerCase())) &&
-            (app.name.toLowerCase().contains(query) ||
-                app.id.toLowerCase().contains(query)))
-        .toList()
-      ..sort((a, b) {
-        final names = a.name.toLowerCase().compareTo(b.name.toLowerCase());
-        return names == 0 ? a.id.compareTo(b.id) : names;
-      });
+    final entries = _index.visible(query, _selectedOnly, _selected.containsKey);
     final count = _selected.length;
     return PopScope<VpnRoutingSettings>(
       canPop: _allowPop || !_hasUnsavedChanges,
@@ -401,6 +390,7 @@ class _WindowsApplicationProxyScreenState
                                     style: theme.textTheme.bodySmall),
                               ),
                               onChanged: (value) => setState(() {
+                                _index.selectionChanged();
                                 if (value == true) {
                                   if (_selected.length >= 1024) return;
                                   _selected[key] = app.id;

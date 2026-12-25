@@ -126,6 +126,7 @@ tasks.named("preBuild") {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(files(xrayLibrary).builtBy(prepareXray))
 }
 

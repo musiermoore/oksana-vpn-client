@@ -14,6 +14,7 @@ import '../widgets/settings_action_card.dart';
 import '../widgets/app_update_checker.dart';
 import '../widgets/settings_subpage_app_bar.dart';
 import 'application_routing_screen.dart';
+import 'settings_page_route.dart';
 import 'windows_application_proxy_screen.dart';
 import 'appearance_settings_screen.dart';
 import 'routing_settings_screen.dart';
@@ -41,6 +42,7 @@ class SettingsScreen extends StatefulWidget {
     required this.currentLocalSocksAuthSettings,
     required this.onLocalSocksAuthSettingsChanged,
     this.onManageSubscriptions,
+    this.onOpenProfile,
     this.coreVersionReader,
     this.connectionPolicy = const ConnectionPolicy(),
     this.onConnectionPolicyChanged,
@@ -67,6 +69,7 @@ class SettingsScreen extends StatefulWidget {
   final Future<void> Function(LocalSocksAuthSettings)
       onLocalSocksAuthSettingsChanged;
   final VoidCallback? onManageSubscriptions;
+  final VoidCallback? onOpenProfile;
   final Future<String?> Function(VpnMode)? coreVersionReader;
   final ConnectionPolicy connectionPolicy;
   final Future<void> Function(ConnectionPolicy)? onConnectionPolicyChanged;
@@ -202,7 +205,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _openApplicationRouting({required bool exclusions}) async {
     final settings = await Navigator.of(context).push<VpnRoutingSettings>(
-      MaterialPageRoute(
+      settingsPageRoute<VpnRoutingSettings>(
+        context,
         builder: (_) => !exclusions && !_supportsAppExclusions
             ? WindowsApplicationProxyScreen(
                 settings: _routingSettings,
@@ -391,14 +395,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             surfaceTintColor: Colors.transparent,
             elevation: 0,
             scrolledUnderElevation: 0,
-            bottom: PreferredSize(
-              preferredSize: const Size.fromHeight(1),
-              child: Divider(
-                height: 1,
-                thickness: 1,
-                color: theme.dividerColor,
-              ),
-            ),
             centerTitle: false,
             leadingWidth: 48,
             titleSpacing: 0,
@@ -469,6 +465,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ],
                   ],
+                  const SizedBox(height: 16),
+                  SettingsActionCard(
+                    enabled: widget.onOpenProfile != null,
+                    child: ListTile(
+                      enabled: widget.onOpenProfile != null,
+                      onTap: widget.onOpenProfile,
+                      leading: Icon(Icons.person_outline_rounded, color: colors.primary),
+                      title: const Text('Профиль'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                    ),
+                  ),
                   const SizedBox(height: 24),
                   Text(
                     'Внешний вид',

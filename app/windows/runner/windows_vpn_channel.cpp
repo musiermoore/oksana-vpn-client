@@ -1,5 +1,6 @@
 #include "windows_vpn_channel.h"
 #include "windows_app_catalog.h"
+#include "pipe_transfer.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -49,7 +50,7 @@ bool EnsureHelperStarted(std::string* error) {
   }
   SHELLEXECUTEINFOW info{};
   info.cbSize = sizeof(info);
-  info.fMask = SEE_MASK_NOCLOSEPROCESS;
+  info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
   info.lpVerb = L"runas";
   info.lpFile = helper.c_str();
   info.lpParameters = L"--serve";
@@ -81,40 +82,22 @@ bool ConfirmHelperAbsent() {
   return complete;
 }
 
-HANDLE ConnectToHelper(int attempts) {
+HANDLE ConnectToHelper(int attempts, HANDLE closed, ULONGLONG deadline) {
   for (int attempt = 0; attempt < attempts; ++attempt) {
+    if (GetTickCount64() >= deadline || WaitForSingleObject(closed, 0) != WAIT_TIMEOUT) break;
     HANDLE pipe = CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                             OPEN_EXISTING, 0, nullptr);
+                             OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
     if (pipe != INVALID_HANDLE_VALUE) return pipe;
     const DWORD error = GetLastError();
     if (error != ERROR_PIPE_BUSY && error != ERROR_FILE_NOT_FOUND) break;
-    WaitNamedPipeW(kPipeName, 100);
+    if (error == ERROR_PIPE_BUSY) {
+      WaitNamedPipeW(kPipeName, 100);
+    } else if (attempt + 1 < attempts) {
+      // WaitNamedPipe returns immediately while the new service has no pipe.
+      if (WaitForSingleObject(closed, 100) != WAIT_TIMEOUT) break;
+    }
   }
   return INVALID_HANDLE_VALUE;
-}
-
-bool WriteExact(HANDLE pipe, const void* data, DWORD size) {
-  const auto* bytes = static_cast<const BYTE*>(data);
-  DWORD total = 0;
-  while (total < size) {
-    DWORD written = 0;
-    if (!WriteFile(pipe, bytes + total, size - total, &written, nullptr) ||
-        written == 0) return false;
-    total += written;
-  }
-  return true;
-}
-
-bool ReadExact(HANDLE pipe, void* data, DWORD size) {
-  auto* bytes = static_cast<BYTE*>(data);
-  DWORD total = 0;
-  while (total < size) {
-    DWORD received = 0;
-    if (!ReadFile(pipe, bytes + total, size - total, &received, nullptr) ||
-        received == 0) return false;
-    total += received;
-  }
-  return true;
 }
 
 const flutter::EncodableValue* Find(const flutter::EncodableMap& map,
@@ -123,25 +106,21 @@ const flutter::EncodableValue* Find(const flutter::EncodableMap& map,
   return it == map.end() ? nullptr : &it->second;
 }
 
-bool ReadString(const flutter::EncodableMap& map, const char* key,
-                std::string* value) {
+template <typename T>
+bool ReadField(const flutter::EncodableMap& map, const char* key,
+               const T** value, size_t limit, bool optional = false) {
   const auto* item = Find(map, key);
-  if (!item || !std::holds_alternative<std::string>(*item)) return false;
-  *value = std::get<std::string>(*item);
+  if (!item) return optional;
+  const auto* data = std::get_if<T>(item);
+  if (!data || data->size() > limit) return false;
+  *value = data;
   return true;
-}
-
-bool ReadBytes(const flutter::EncodableMap& map, const char* key,
-               std::vector<uint8_t>* value) {
-  const auto* item = Find(map, key);
-  if (!item || !std::holds_alternative<std::vector<uint8_t>>(*item)) return true;
-  *value = std::get<std::vector<uint8_t>>(*item);
-  return value->size() <= kMaxGeoDataSize;
 }
 
 }  // namespace
 
-WindowsVpnChannel::WindowsVpnChannel(flutter::FlutterEngine* engine) {
+WindowsVpnChannel::WindowsVpnChannel(flutter::FlutterEngine* engine, HWND window)
+    : transport_(window, kVpnReply), catalog_(window, kCatalogReply) {
   channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       engine->messenger(), kChannelName,
       &flutter::StandardMethodCodec::GetInstance());
@@ -156,6 +135,11 @@ WindowsVpnChannel::~WindowsVpnChannel() {
     channel_->SetMethodCallHandler(
         flutter::MethodCallHandler<flutter::EncodableValue>());
   }
+}
+
+void WindowsVpnChannel::Drain(UINT message) {
+  if (message == kVpnReply) transport_.Drain();
+  if (message == kCatalogReply) catalog_.Drain();
 }
 
 void WindowsVpnChannel::NotifySystemThemeChanged() {
@@ -173,8 +157,22 @@ void WindowsVpnChannel::HandleMethodCall(
     result->Success(flutter::EncodableValue(ReadSystemBrightness()));
     return;
   }
+  auto submit = [&result](WindowWorker<Reply>& lane, std::string key,
+                          WindowWorker<Reply>::Work work) {
+    std::shared_ptr<Result> receiver(std::move(result));
+    if (!lane.Submit(std::move(key), std::move(work), [receiver](const Reply& reply) {
+          if (reply.error.empty()) receiver->Success(reply.value);
+          else receiver->Error(reply.error, reply.message);
+        })) {
+      receiver->Error("busy", "Windows operation queue is full.");
+    }
+  };
   if (call.method_name() == "listWindowsApplications") {
-    result->Success(flutter::EncodableValue(ListWindowsApplications()));
+    submit(catalog_, "list", [](HANDLE) {
+      Reply reply;
+      reply.Success(flutter::EncodableValue(ListWindowsApplications()));
+      return reply;
+    });
     return;
   }
   if (call.method_name() == "windowsApplicationIcon") {
@@ -182,8 +180,18 @@ void WindowsVpnChannel::HandleMethodCall(
       result->Error("invalid_path", "Expected an executable path.");
       return;
     }
-    auto bytes = WindowsApplicationIcon(std::get<std::string>(*call.arguments()));
-    result->Success(bytes.empty() ? flutter::EncodableValue() : flutter::EncodableValue(std::move(bytes)));
+    const auto& path = std::get<std::string>(*call.arguments());
+    if (path.size() > 32767 * 4) {
+      result->Error("invalid_path", "Executable path is too long.");
+      return;
+    }
+    submit(catalog_, "icon:" + path, [path](HANDLE) {
+      auto bytes = WindowsApplicationIcon(path);
+      Reply reply;
+      if (bytes.empty()) reply.Success(flutter::EncodableValue());
+      else reply.Success(flutter::EncodableValue(std::move(bytes)));
+      return reply;
+    });
     return;
   }
   if (call.method_name() != "request" || !call.arguments() ||
@@ -191,41 +199,68 @@ void WindowsVpnChannel::HandleMethodCall(
     result->NotImplemented();
     return;
   }
-  const auto& arguments = std::get<flutter::EncodableMap>(*call.arguments());
-  std::string command;
-  if (!ReadString(arguments, "command", &command) ||
-      (command != "start" && command != "stop" && command != "status")) {
+  // The codec owns the method arguments only during this callback. Copy the
+  // request once and share it with the serial lane. Parse it off the UI thread.
+  auto arguments = std::make_shared<flutter::EncodableMap>(
+      std::get<flutter::EncodableMap>(*call.arguments()));
+  const auto deadline = GetTickCount64() + 40000;
+  submit(transport_, std::to_string(++next_request_), [arguments, deadline](HANDLE closed) {
+    Reply reply;
+    Request(*arguments, &reply, closed, deadline);
+    return reply;
+  });
+}
+
+void WindowsVpnChannel::Request(const flutter::EncodableMap& arguments,
+                                Reply* result, HANDLE closed, ULONGLONG deadline) {
+  if (GetTickCount64() >= deadline || WaitForSingleObject(closed, 0) != WAIT_TIMEOUT) {
+    result->Error("timeout", "VPN request expired before dispatch.");
+    return;
+  }
+  const std::string* action = nullptr;
+  if (!ReadField(arguments, "command", &action, 6)) {
+    result->Error("invalid_command", "Unsupported VPN operation.");
+    return;
+  }
+  const auto& command = *action;
+  if (command != "start" && command != "stop" && command != "status") {
     result->Error("invalid_command", "Unsupported VPN operation.");
     return;
   }
 
-  std::string config;
-  std::vector<uint8_t> geoip, geosite;
+  const std::string empty;
+  const std::vector<uint8_t> no_data;
+  const auto* config = &empty;
+  const auto* geoip = &no_data;
+  const auto* geosite = &no_data;
   if (command == "start") {
-    if (!ReadString(arguments, "configuration", &config) || config.empty() ||
-        config.size() > kMaxConfigSize) {
+    if (!ReadField(arguments, "configuration", &config, kMaxConfigSize) || config->empty()) {
       result->Error("invalid_configuration", "Invalid VPN configuration.");
       return;
     }
-    if (!ReadBytes(arguments, "geoipData", &geoip) ||
-        !ReadBytes(arguments, "geositeData", &geosite)) {
+    if (!ReadField(arguments, "geoipData", &geoip, kMaxGeoDataSize, true) ||
+        !ReadField(arguments, "geositeData", &geosite, kMaxGeoDataSize, true)) {
       result->Error("invalid_configuration", "Geodata is too large.");
       return;
     }
   }
 
-  HANDLE pipe = ConnectToHelper(1);
+  HANDLE pipe = ConnectToHelper(1, closed, deadline);
   if (pipe == INVALID_HANDLE_VALUE && command == "start") {
     // Reuse a live companion without repeating UAC. Only a missing helper
     // starts a new elevated process; status never resurrects it.
     std::string error;
+    if (WaitForSingleObject(closed, 0) != WAIT_TIMEOUT || GetTickCount64() >= deadline) {
+      result->Error("timeout", "VPN request expired.");
+      return;
+    }
     if (!EnsureHelperStarted(&error)) {
       result->Error(error.c_str(), error == "cancelled"
           ? "Administrator consent was cancelled."
           : "The Windows VPN component is unavailable.");
       return;
     }
-    pipe = ConnectToHelper(100);
+    pipe = ConnectToHelper(100, closed, deadline);
   }
   if (pipe == INVALID_HANDLE_VALUE) {
     if (command == "status" && ConfirmHelperAbsent()) {
@@ -241,12 +276,12 @@ void WindowsVpnChannel::HandleMethodCall(
   DWORD pipe_mode = PIPE_READMODE_BYTE;
   SetNamedPipeHandleState(pipe, &pipe_mode, nullptr, nullptr);
   const BYTE operation = command == "start" ? 1 : command == "stop" ? 2 : 3;
-  const uint32_t config_length = static_cast<uint32_t>(config.size());
-  const uint32_t geoip_length = static_cast<uint32_t>(geoip.size());
-  const uint32_t geosite_length = static_cast<uint32_t>(geosite.size());
+  const uint32_t config_length = static_cast<uint32_t>(config->size());
+  const uint32_t geoip_length = static_cast<uint32_t>(geoip->size());
+  const uint32_t geosite_length = static_cast<uint32_t>(geosite->size());
   const uint32_t payload_length = command == "start"
       ? static_cast<uint32_t>(sizeof(config_length) + sizeof(geoip_length) +
-          sizeof(geosite_length) + config.size() + geoip.size() + geosite.size())
+          sizeof(geosite_length) + config->size() + geoip->size() + geosite->size())
       : 0;
   if (payload_length > kMaxPayloadSize) {
     CloseHandle(pipe);
@@ -254,19 +289,20 @@ void WindowsVpnChannel::HandleMethodCall(
     return;
   }
   BYTE response = 0;
-  bool ok = WriteExact(pipe, &operation, sizeof(operation)) &&
-            WriteExact(pipe, &payload_length, sizeof(payload_length)) &&
+  PipeTransfer transfer(pipe, closed, deadline);
+  bool ok = transfer.Write(&operation, sizeof(operation)) &&
+            transfer.Write(&payload_length, sizeof(payload_length)) &&
             (payload_length == 0 ||
-             (WriteExact(pipe, &config_length, sizeof(config_length)) &&
-              WriteExact(pipe, &geoip_length, sizeof(geoip_length)) &&
-              WriteExact(pipe, &geosite_length, sizeof(geosite_length)) &&
-              WriteExact(pipe, config.data(), config_length) &&
-              (geoip_length == 0 || WriteExact(pipe, geoip.data(), geoip_length)) &&
-              (geosite_length == 0 || WriteExact(pipe, geosite.data(), geosite_length)))) &&
-            ReadExact(pipe, &response, sizeof(response));
+             (transfer.Write(&config_length, sizeof(config_length)) &&
+              transfer.Write(&geoip_length, sizeof(geoip_length)) &&
+              transfer.Write(&geosite_length, sizeof(geosite_length)) &&
+              transfer.Write(config->data(), config_length) &&
+              (geoip_length == 0 || transfer.Write(geoip->data(), geoip_length)) &&
+              (geosite_length == 0 || transfer.Write(geosite->data(), geosite_length)))) &&
+            transfer.Read(&response, sizeof(response));
   CloseHandle(pipe);
   if (!ok) {
-    result->Error("start_failed", "Could not communicate with the Windows VPN service.");
+    result->Error("transport_unknown", "Could not confirm Windows VPN state.");
     return;
   }
 

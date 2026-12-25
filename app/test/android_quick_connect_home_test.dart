@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -85,7 +87,7 @@ void main() {
     expect(
         find.textContaining('Переподключите VPN для применения'), findsNothing);
     expect(find.byType(VpnHomeScreen), findsOneWidget);
-    await tester.tap(find.byTooltip('Настройки'));
+    await tester.tap(find.text('Настройки').first);
     await tester.pumpAndSettle();
     final settings = tester.widget<SettingsScreen>(find.byType(SettingsScreen));
     expect(settings.hasPendingConnectionSettings!(), isFalse);
@@ -104,4 +106,115 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
   });
+
+  for (final outcome in ['running', 'permission', 'native stop']) {
+    testWidgets('blocked quick connect invalidation: $outcome', (tester) async {
+      final barrier = Completer<void>();
+      final start = Completer<void>();
+      var block = false;
+      const commands = MethodChannel('oksanavpn/android_vpn');
+      const events = EventChannel('oksanavpn/android_vpn_events');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      FlutterSecureStorage.setMockInitialValues({});
+      late MockStreamHandlerEventSink nativeEvents;
+      messenger.setMockMethodCallHandler(commands, (call) async {
+        calls.add(call);
+        if (block && call.method == 'invalidateQuickConnect') {
+          await barrier.future;
+        }
+        if (call.method == 'start') {
+          await start.future;
+          if (outcome == 'permission') {
+            throw PlatformException(code: 'permission');
+          }
+          return {'state': 'running'};
+        }
+        return null;
+      });
+      messenger.setMockStreamHandler(events, MockStreamHandler.inline(
+        onListen: (_, sink) {
+          nativeEvents = sink;
+          sink.success({'state': 'disconnected'});
+        },
+      ));
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(commands, null);
+        messenger.setMockStreamHandler(events, null);
+      });
+      final runtime = AndroidVpnRuntime();
+      const profile = SubscriptionProfile(index: 1, configuration: {
+        'remarks': 'Synthetic tile profile',
+        'inbounds': [
+          {
+            'tag': 'socks',
+            'protocol': 'socks',
+            'listen': '127.0.0.1',
+            'port': 10808
+          },
+        ],
+        'outbounds': [
+          {'tag': 'proxy', 'protocol': 'socks'},
+          {'tag': 'direct', 'protocol': 'freedom'},
+        ],
+      });
+      final expires =
+          DateTime.now().add(const Duration(hours: 2)).millisecondsSinceEpoch ~/
+              1000;
+      await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light,
+        home: VpnHomeScreen(
+          profiles: const [profile],
+          primaryMetadata: SubscriptionMetadata(expiresAt: expires),
+          accountName: '',
+          themeMode: ThemeMode.light,
+          onThemeModeChanged: (_) {},
+          runtime: runtime,
+          subscriptionApi: DelayedFreeApi(),
+          subscriptionStore: FakeSubscriptionStore([]),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(calls.any((call) => call.method == 'prepareQuickConnect'), isTrue);
+      expect(calls.where((c) => c.method == 'start'), isEmpty);
+      block = true;
+      final power = find.byKey(const ValueKey('vpn-power-control'));
+      await tester.tap(power);
+      await tester.pump();
+      final acknowledged =
+          find.text('Подготовка подключения…').evaluate().isNotEmpty;
+      expect(runtime.snapshot.phase, VpnRuntimePhase.disconnected);
+      await tester.tap(power, warnIfMissed: false);
+      await tester.pump(const Duration(seconds: 1));
+      expect(calls.where((c) => c.method == 'start'), isEmpty);
+      if (outcome == 'native stop') {
+        nativeEvents.success({'state': 'disconnected', 'userInitiated': true});
+        await tester.pump();
+      }
+      barrier.complete();
+      await tester.pump();
+      await tester.pump();
+      if (outcome == 'native stop') {
+        expect(calls.where((c) => c.method == 'start'), isEmpty);
+        expect(find.text('Подготовка подключения…'), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+        return;
+      }
+      expect(calls.where((c) => c.method == 'start'), hasLength(1));
+      expect(find.text('Подключается'), findsOneWidget);
+      expect(find.text('Подключен'), findsNothing);
+      start.complete();
+      expect(acknowledged, isTrue);
+      await tester.pump(const Duration(milliseconds: 400));
+      if (outcome == 'permission') {
+        expect(runtime.snapshot.phase, VpnRuntimePhase.error);
+        expect(find.text('Подключен'), findsNothing);
+        expect(find.text('Подготовка подключения…'), findsNothing);
+      } else {
+        expect(find.text('Подключен'), findsOneWidget);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 }

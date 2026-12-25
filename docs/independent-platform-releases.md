@@ -35,6 +35,10 @@ All platform tags sharing a version and the common tag must point to the exact s
 
 If a build fails, reserved tags are not releases. Rerun failed jobs on the same SHA; if publication fails, rerun only the publisher using its original verified artifacts. Never move a tag, overwrite a partially uploaded draft, downgrade a platform, or replace a same-version asset. If the standard token cannot create a missing tag for an older SHA after workflow changes, have a trusted maintainer create that exact tag, not a tag for current main. Common page refresh never edits unrelated historical releases that have their own assets.
 
+### Android artifact policy
+
+All GitHub builds and releases publish a single signed universal APK, containing ARM64, ARMv7 and x86_64. Separate ARM64 APKs may be built for local testing only; no separate ABI APKs or ABI-specific feed entries are uploaded. Keep the canonical version/build, stable configured certificate, v2 signature, package name, minSdk 26, exact universal ABI/native-library set, 16 KiB alignment, geodata, all notices and licenses. JNI libraries remain uncompressed by default.
+
 ## Update discovery
 
 - Android and Authenticode-signed Windows: the official fixed HTTPS feed `https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/platforms.json`. The feed starts empty and merges validated platform entries forward-only; APK URLs use `android-vX.Y.Z`, Windows URLs `windows-vX.Y.Z`. Each eligible platform release includes its own `manifest.json`. Only the exact official repository/feed can reference platform release CDN assets, with narrow HTTPS redirects. Other platforms' feed entries remain intact.

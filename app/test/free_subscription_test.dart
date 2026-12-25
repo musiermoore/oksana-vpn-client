@@ -482,11 +482,11 @@ void main() {
           greaterThanOrEqualTo(40));
       if (size.width < 820) {
         await tester.drag(
-            find.byType(SingleChildScrollView).first, const Offset(0, -180));
+            find.byType(CustomScrollView).first, const Offset(0, -180));
         await tester.pumpAndSettle();
         expect(tester.getRect(header), headerRect);
         await tester.drag(
-            find.byType(SingleChildScrollView).first, const Offset(0, 400));
+            find.byType(CustomScrollView).first, const Offset(0, 400));
         await tester.pumpAndSettle();
       }
       await tester.tap(find.text('Подписки').first);
@@ -784,53 +784,144 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
   for (final size in [const Size(420, 900), const Size(1400, 1000)]) {
-    testWidgets(
-        'shared main header remains visible and settings returns to each tab at $size',
-        (tester) async {
-      final runtime = FakeRuntime();
-      tester.view.padding = const FakeViewPadding(top: 24, bottom: 20);
-      addTearDown(tester.view.resetPadding);
-      await openSubscriptions(
-          tester, FakeSubscriptionApi(), FakeSubscriptionStore([]), runtime,
-          signedIn: true, initialTab: 0, size: size);
-      final header = find.byKey(const ValueKey('main-shell-header'));
-      final gear = find.byTooltip('Настройки');
-      expect(header, findsOneWidget);
-      final initialRect = tester.getRect(header);
-      expect(initialRect.top, greaterThanOrEqualTo(24));
-      final initialGear = tester.getCenter(gear);
-      final markers = [
-        find.byIcon(Icons.power_settings_new_rounded),
-        find.byTooltip('Обновить подписки'),
-        find.byTooltip('Обновить данные аккаунта')
-      ];
-      final labels = ['Главная', 'Подписки', 'Профиль'];
-      for (var index = 0; index < labels.length; index++) {
-        if (index != 0) {
-          await tester.tap(find.text(labels[index]).first);
-          await tester.pumpAndSettle();
-        }
-        expect(markers[index], findsOneWidget);
-        expect(header, findsOneWidget);
+    for (final signedIn in [false, true]) {
+      testWidgets('navigation and profile at $size signedIn=$signedIn', (
+        tester,
+      ) async {
+        final runtime = FakeRuntime();
+        tester.view.padding = const FakeViewPadding(top: 24, bottom: 20);
+        addTearDown(tester.view.resetPadding);
+        await openSubscriptions(
+          tester,
+          FakeSubscriptionApi(),
+          FakeSubscriptionStore([]),
+          runtime,
+          signedIn: signedIn,
+          initialTab: 0,
+          size: size,
+        );
+        final header = find.byKey(const ValueKey('main-shell-header'));
+        final profile = find.byTooltip('Профиль');
+        final settings = find.text('Настройки').first;
+        final rect = tester.getRect(header);
         expect(find.byType(BrandWordmark), findsOneWidget);
-        expect(gear, findsOneWidget);
-        expect(tester.getRect(header), initialRect);
-        expect(tester.getCenter(gear), initialGear);
-        expect(tester.getTopLeft(markers[index]).dy,
-            greaterThanOrEqualTo(initialRect.bottom));
-        await tester.tap(gear);
+        expect(find.text('Главная').first, findsOneWidget);
+        expect(find.text('Подписки').first, findsOneWidget);
+        await tester.tap(profile);
+        await tester.pumpAndSettle();
+        expect(find.byIcon(Icons.person_rounded), findsWidgets);
+        expect(tester.getRect(header), rect);
+        await tester.tap(profile);
+        await tester.pumpAndSettle();
+        await tester.tap(settings);
         await tester.pumpAndSettle();
         expect(find.byType(SettingsScreen), findsOneWidget);
-        expect(find.text('Настройки'), findsOneWidget);
+        final profileTile = find.widgetWithText(ListTile, 'Профиль');
+        final appearance = find.text('Внешний вид');
+        await tester.ensureVisible(profileTile);
+        expect(
+          tester.getTopLeft(profileTile).dy,
+          lessThan(tester.getTopLeft(appearance).dy),
+        );
         await tester.pageBack();
         await tester.pumpAndSettle();
         expect(find.byType(SettingsScreen), findsNothing);
-        expect(markers[index], findsOneWidget);
-        expect(header, findsOneWidget);
-        expect(tester.getRect(header), initialRect);
-      }
-      expect(runtime.connectCalls, 0);
-      await tester.pumpWidget(const SizedBox.shrink());
-    });
+        expect(find.byIcon(Icons.person_rounded), findsWidgets);
+        await tester.tap(settings);
+        await tester.pumpAndSettle();
+        await tester.tap(profileTile);
+        await tester.pumpAndSettle();
+        expect(find.byType(SettingsScreen), findsNothing);
+        expect(find.byIcon(Icons.person_rounded), findsWidgets);
+        await tester.tap(find.text('Подписки').first);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(header), rect);
+        await tester.tap(settings);
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(runtime.connectCalls, 0);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
   }
+
+  testWidgets(
+      'long grouped server list builds rows lazily and scrolls both ways',
+      (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final runtime = FakeRuntime();
+    final profiles = List.generate(
+        240,
+        (i) => SubscriptionProfile(
+              index: i,
+              configuration: {
+                'remarks': 'Server $i',
+                'id': 'test-$i',
+                'group': {'id': i ~/ 80, 'name': 'Group ${i ~/ 80}'},
+              },
+            ));
+    await tester.pumpWidget(MaterialApp(
+        home: VpnHomeScreen(
+      profiles: profiles,
+      accountName: '',
+      authToken: 'fake-token',
+      authApi: FakeAuthApi(),
+      themeMode: ThemeMode.light,
+      onThemeModeChanged: (_) {},
+      runtime: runtime,
+      subscriptionApi: FakeSubscriptionApi(),
+      subscriptionStore: FakeSubscriptionStore([]),
+    )));
+    await tester.pumpAndSettle();
+    final scroll = find.byType(CustomScrollView).first;
+    final last = find.byWidgetPredicate(
+        (w) => w is PlatformEmojiText && w.value == 'Server 239');
+    expect(last, findsNothing);
+    await tester.ensureVisible(find.byTooltip('Добавить в избранное').first);
+    await tester.tap(find.byTooltip('Добавить в избранное').first);
+    await tester.pumpAndSettle();
+    await tester.drag(scroll, const Offset(0, 1000));
+    await tester.pumpAndSettle();
+    expect(find.text('Избранное'), findsOneWidget);
+    await tester.scrollUntilVisible(last, 1100,
+        scrollable:
+            find.descendant(of: scroll, matching: find.byType(Scrollable)),
+        maxScrolls: 100);
+    expect(last, findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Group 0'), -1100,
+        scrollable:
+            find.descendant(of: scroll, matching: find.byType(Scrollable)),
+        maxScrolls: 100);
+    expect(find.text('Group 0'), findsOneWidget);
+    expect(runtime.connectCalls, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('settings disabled during a transition', (tester) async {
+    final runtime = ConnectedFakeRuntime();
+    await openSubscriptions(
+      tester,
+      FakeSubscriptionApi(),
+      FakeSubscriptionStore([]),
+      runtime,
+      initialTab: 0,
+      size: const Size(420, 900),
+    );
+    runtime._snapshot = const VpnRuntimeSnapshot(
+      phase: VpnRuntimePhase.starting,
+    );
+    runtime.events.add(runtime._snapshot);
+    await tester.pump();
+    final item = find.text('Настройки').first;
+    await tester.tap(item);
+    await tester.pump();
+    expect(find.byType(SettingsScreen), findsNothing);
+    expect(runtime.connectCalls, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

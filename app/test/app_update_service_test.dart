@@ -470,6 +470,26 @@ void main() {
         'https://updates.example.test/releases/app.apk');
   });
 
+  test('universal fallback and release precedence across Android ABIs', () {
+    final fallback = _asset(arch: 'universal', version: '0.3.0', build: 3001);
+    final assets = [
+      for (final abi in ['arm64-v8a', 'armeabi-v7a', 'x86_64'])
+        _asset(arch: abi, version: '0.3.0', build: 3001, url: '$abi.apk'),
+      fallback,
+    ];
+    for (final arch in ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'unknown']) {
+      final target = AppUpdateTarget('android', arch, _target.version);
+      expect(selectAppUpdateRelease(_manifest([fallback]), _origin, target)!.arch,
+          'universal');
+      expect(selectAppUpdateRelease(_manifest(assets), _origin, target)!.arch,
+          arch == 'unknown' ? 'universal' : arch);
+    }
+    expect(selectAppUpdateRelease(_manifest([_asset(), fallback]), _origin, _target)!.arch,
+        'universal');
+    expect(() => selectAppUpdateRelease(_manifest([...assets, assets.first]), _origin, _target),
+        throwsFormatException);
+  });
+
   test('manual-only Windows release is safely omitted from the update feed',
       () {
     const windows =

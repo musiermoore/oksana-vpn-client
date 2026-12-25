@@ -75,7 +75,7 @@ void main() {
       await tester.tap(find.byTooltip('Проверить все серверы (HTTP)'));
       await tester.pumpAndSettle();
       expect(runtime.targets.single.toString(), defaultHttpPingTarget);
-      await tester.tap(find.byTooltip('Настройки'));
+      await tester.tap(find.text('Настройки').first);
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('Адрес проверки HTTP'), 300,
           scrollable: find

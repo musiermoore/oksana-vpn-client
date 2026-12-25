@@ -7,7 +7,7 @@ class SettingsSubpageAppBar extends StatelessWidget
   final String title;
 
   @override
-  Size get preferredSize => const Size.fromHeight(kToolbarHeight + 1);
+  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
 
   @override
   Widget build(BuildContext context) {
@@ -17,10 +17,6 @@ class SettingsSubpageAppBar extends StatelessWidget
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       scrolledUnderElevation: 0,
-      bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(1),
-        child: Divider(height: 1, thickness: 1, color: theme.dividerColor),
-      ),
       title: Text(title,
           style: theme.textTheme.titleMedium
               ?.copyWith(fontSize: 18, fontWeight: FontWeight.w700)),

@@ -227,7 +227,12 @@ class OksanaVpnService : VpnService() {
 
     // These are accessed only on the native worker.
     private var descriptor: ParcelFileDescriptor? = null
-    private var geodata: File? = null
+    private val geodataHolder = lazy {
+        @Suppress("DEPRECATION")
+        val revision = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+        XrayGeodata(cacheDir, revision) { name -> assets.open("xray/$name") }
+    }
+    private val geodata by geodataHolder
     private var coreRunning = false
     private var dnsInstalled = false
     private var processFinderInstalled = false
@@ -374,21 +379,7 @@ class OksanaVpnService : VpnService() {
 
     private fun prepareGeodata(request: VpnRequest): File {
         try {
-            val folder = File(cacheDir, "xray-geodata")
-            if (!folder.isDirectory && !folder.mkdir()) throw IOException()
-            geodata = folder
-            mapOf("geoip.dat" to request.geoIp, "geosite.dat" to request.geoSite)
-                .forEach { (name, data) ->
-                    val destination = File(folder, name)
-                    if (data != null) {
-                        destination.writeBytes(data)
-                    } else {
-                        assets.open("xray/$name").use { input ->
-                            destination.outputStream().use { output -> input.copyTo(output) }
-                        }
-                    }
-                }
-            return folder
+            return geodata.prepare(request.geoIp, request.geoSite)
         } catch (_: IOException) {
             throw VpnFailure("geodata")
         }
@@ -544,8 +535,7 @@ class OksanaVpnService : VpnService() {
         socketProtector = null
         runCatching { descriptor?.close() }
         descriptor = null
-        geodata?.deleteRecursively()
-        geodata = null
+        if (geodataHolder.isInitialized()) geodata.clearSession()
     }
 
     private fun finish(error: String?, stage: String? = null) {

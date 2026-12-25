@@ -102,6 +102,20 @@ flutter test --no-pub test/android_quick_connect_test.dart test/android_quick_co
 
 Для новых функций выполнены целевые Flutter-тесты, проверка synthetic-конфигов `xray run -test`, компиляция Kotlin и проверки Swift. Это не заменяет тест на реально подключённом устройстве: signed upgrade, аппаратный Android, Windows/macOS UI и tray, реальные маршруты/DNS leaks, sleep/wake и recovery после падения требуют отдельных проверок. Не запускайте полный build или тестовый VPN без необходимости.
 
+Дополнительные проверки производительности и асинхронных каналов:
+
+```sh
+flutter test --no-pub test/application_catalog_test.dart test/android_quick_connect_home_test.dart test/windows_tun_queue_test.dart test/settings_page_route_test.dart
+flutter test --no-pub --dart-define=OKSANA_LIGHT_ANDROID_PAGES=true test/settings_page_route_test.dart
+flutter analyze --no-pub --no-fatal-infos
+# Из каталога app/android:
+./gradlew :app:testDebugUnitTest
+# Из app/ после конфигурации Windows:
+cmake --build build/windows/x64 --config Release --target oksana_worker_fixture oksana_catalog_fixture
+```
+
+Фикстура worker проверяет задержки IPC, обрыв и тайм-аут, доставку ответа через окно и безопасное завершение без реального helper. Android-тест XrayGeodata проверяет обновление и неполную пару, произвольные смешанные базы и очистку сеанса. Для количественных замеров используйте отдельное тестовое приложение/AVD и синтетический профиль. Подробный результат и ограничения: [performance-validation.md](performance-validation.md).
+
 Для изолированной проверки Windows-каталога после конфигурации CMake соберите необязательную цель `oksana_catalog_fixture` (она исключена из сборки и установки приложения): `cmake --build build/windows/x64 --config Release --target oksana_catalog_fixture`, затем `build/windows/x64/tests/Release/oksana_catalog_fixture.exe` из `app/` (замените путь на фактический CMake build directory). Тест проверяет обнаружение собственного процесса, PNG-иконку системного EXE и отклонение сетевого/не-EXE пути; не печатает список приложений и не запускает VPN. Flutter-тест конфигурации вызывает включённый в сборочную среду Xray только в режиме `run -test` на синтетических данных. Реальный трафик Windows per-app, ошибки распознавания процесса, программы после обновления и взаимодействие с DNS требуют отдельного теста на устройстве.
 
 - [Архитектура](architecture.md)

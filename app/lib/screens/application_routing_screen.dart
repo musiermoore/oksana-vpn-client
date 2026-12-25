@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../app_theme.dart';
 import '../models/vpn_routing_settings.dart';
 import '../vpn/vpn_runtime.dart';
+import 'application_catalog.dart';
 
 /// Edits Android VPN exclusions or process rules in the active template.
 class ApplicationRoutingScreen extends StatefulWidget {
@@ -30,8 +31,8 @@ class ApplicationRoutingScreen extends StatefulWidget {
 }
 
 class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
-  late final List<String> _selectedApps =
-      List.of(widget.settings.perAppProxyApps);
+  late final _selectedApps = {..._savedApps};
+  late final _savedApps = _normalizedApps(widget.settings.perAppProxyApps);
   late PerAppProxyMode _perAppMode = widget.settings.perAppProxyMode;
   late final RoutingTemplate _originalTemplate = widget.settings.activeTemplate;
   late final List<VpnRoutingRule> _rules = List.of(_originalTemplate.rules);
@@ -40,8 +41,10 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
   bool _allowExit = false;
   bool _confirmingExit = false;
 
-  final _catalog = <String, VpnApplication>{};
-  final _icons = <String, Future<Uint8List?>>{};
+  final _index = ApplicationCatalog();
+  Map<String, VpnApplication> get _catalog => _index.entries;
+  final _manual = <String>{};
+  late final _icons = ApplicationIcons((id) async => widget.loadIcon?.call(id));
   String _query = '';
   bool _selectedOnly = false;
   bool _loadingCatalog = false;
@@ -55,7 +58,26 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
       for (final id in _selectedApps) {
         _catalog[id] = VpnApplication(id: id, name: id);
       }
-      _loadCatalog();
+      _index.rebuild();
+      if (_perAppMode != PerAppProxyMode.off) _loadCatalog();
+    }
+  }
+
+  Future<List<VpnApplication>>? _pending;
+  List<VpnApplication>? _installed;
+
+  Future<List<VpnApplication>> _applications() {
+    final apps = _installed;
+    if (apps != null) return Future.value(apps);
+    return _pending ??= _fetchApplications();
+  }
+
+  Future<List<VpnApplication>> _fetchApplications() async {
+    try {
+      final apps = await Future.sync(widget.loadApplications!);
+      return _installed = apps;
+    } finally {
+      _pending = null;
     }
   }
 
@@ -66,12 +88,17 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
       _catalogFailed = false;
     });
     try {
-      final entries = await widget.loadApplications!();
+      _installed = null;
+      final entries = await _applications();
       if (!mounted) return;
       setState(() {
+        _catalog.removeWhere((id, _) =>
+            !_selectedApps.contains(id) && !_manual.contains(id));
+        _icons.clear();
         for (final app in entries) {
           if (app.id.isNotEmpty) _catalog[app.id] = app;
         }
+        _index.rebuild();
       });
     } catch (_) {
       if (mounted) setState(() => _catalogFailed = true);
@@ -80,22 +107,21 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
     }
   }
 
-  Future<Uint8List?> _readIcon(String id) async {
-    try {
-      return await widget.loadIcon?.call(id);
-    } catch (_) {
-      return null;
-    }
+  @override
+  void dispose() {
+    _icons.clear();
+    super.dispose();
   }
 
   Widget _appIcon(String id) => SizedBox.square(
         dimension: 32,
         child: FutureBuilder<Uint8List?>(
-          future: _icons.putIfAbsent(id, () => _readIcon(id)),
+          future: _icons.get(id),
           builder: (_, snapshot) {
             final icon = snapshot.data;
-            if (icon == null || icon.isEmpty)
+            if (icon == null || icon.isEmpty) {
               return const Icon(Icons.apps_rounded);
+            }
             return Image.memory(icon,
                 fit: BoxFit.contain,
                 errorBuilder: (_, __, ___) => const Icon(Icons.apps_rounded));
@@ -105,16 +131,9 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
 
   Widget _perAppCatalog(BuildContext context) {
     final theme = Theme.of(context);
-    final apps = _catalog.values
-        .where((app) =>
-            (!_selectedOnly || _selectedApps.contains(app.id)) &&
-            (app.name.toLowerCase().contains(_query) ||
-                app.id.toLowerCase().contains(_query)))
-        .toList()
-      ..sort((a, b) {
-        final names = a.name.toLowerCase().compareTo(b.name.toLowerCase());
-        return names == 0 ? a.id.compareTo(b.id) : names;
-      });
+    final apps = _perAppMode == PerAppProxyMode.off
+        ? const <VpnApplication>[]
+        : _index.visible(_query, _selectedOnly, _selectedApps.contains);
     return CustomScrollView(slivers: [
       SliverToBoxAdapter(child: _buildPerAppMode(context)),
       if (_perAppMode != PerAppProxyMode.off) ...[
@@ -193,6 +212,7 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
               subtitle: app.id == app.name ? null : Text(app.id),
               value: selected,
               onChanged: (value) => setState(() {
+                _index.selectionChanged();
                 if (value == true) {
                   _selectedApps.add(app.id);
                 } else {
@@ -210,8 +230,7 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
 
   bool get _hasUnsavedChanges => widget.exclusions
       ? _perAppMode != widget.settings.perAppProxyMode ||
-          !setEquals(_normalizedApps(_selectedApps),
-              _normalizedApps(widget.settings.perAppProxyApps))
+          !setEquals(_selectedApps, _savedApps)
       : _changed;
 
   bool _isAppOnly(VpnRoutingRule rule) =>
@@ -228,7 +247,7 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
         builder: (_) => _ApplicationRuleScreen(
             exclusions: widget.exclusions,
             rule: existing,
-            loadApplications: widget.loadApplications),
+            loadApplications: widget.loadApplications == null ? null : _applications),
       ),
     );
     if (!mounted || rule == null) return;
@@ -249,8 +268,10 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
       _changed = true;
       if (widget.exclusions) {
         _selectedApps.add(rule.value);
+        _manual.add(rule.value);
         _catalog.putIfAbsent(
             rule.value, () => VpnApplication(id: rule.value, name: rule.value));
+        _index.rebuild();
       } else if (existing != null) {
         _rules[_rules.indexOf(existing)] = rule;
       } else {
@@ -353,10 +374,15 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
                           value: PerAppProxyMode.bypass, label: Text('Обход')),
                     ],
                     selected: {_perAppMode},
-                    onSelectionChanged: (value) => setState(() {
-                      _perAppMode = value.single;
-                      _changed = true;
-                    }),
+                    onSelectionChanged: (value) {
+                      setState(() {
+                        _perAppMode = value.single;
+                        _changed = true;
+                      });
+                      if (_perAppMode != PerAppProxyMode.off && _installed == null) {
+                        _loadCatalog();
+                      }
+                    },
                   ))),
           IconButton(
             tooltip: 'Как работает режим',
@@ -401,7 +427,9 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final appRules = _rules.where(_isAppOnly).toList();
+    final appRules = widget.exclusions
+        ? const <VpnRoutingRule>[]
+        : _rules.where(_isAppOnly).toList();
     return PopScope<VpnRoutingSettings>(
       canPop: _allowExit || !_hasUnsavedChanges,
       onPopInvokedWithResult: (didPop, _) {
@@ -662,7 +690,18 @@ class _ApplicationPicker extends StatefulWidget {
 }
 
 class _ApplicationPickerState extends State<_ApplicationPicker> {
-  late final Future<List<VpnApplication>> _apps = widget.loadApplications();
+  final _picker = ApplicationCatalog();
+  late final Future<void> _apps = _load();
+
+  Future<void> _load() async {
+    final entries = await widget.loadApplications();
+    if (!mounted) return;
+    for (final app in entries) {
+      _picker.entries[app.id] = app;
+    }
+    _picker.rebuild();
+  }
+
   String _query = '';
 
   @override
@@ -682,21 +721,17 @@ class _ApplicationPickerState extends State<_ApplicationPicker> {
               ),
             ),
             Expanded(
-                child: FutureBuilder<List<VpnApplication>>(
+                child: FutureBuilder<void>(
               future: _apps,
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
                   return const Center(
                       child: Text('Не удалось загрузить список приложений.'));
                 }
-                if (!snapshot.hasData) {
+                if (snapshot.connectionState != ConnectionState.done) {
                   return const Center(child: CircularProgressIndicator());
                 }
-                final apps = snapshot.data!
-                    .where((app) =>
-                        app.name.toLowerCase().contains(_query) ||
-                        app.id.toLowerCase().contains(_query))
-                    .toList();
+                final apps = _picker.visible(_query, false, (_) => false);
                 if (apps.isEmpty) {
                   return const Center(child: Text('Приложения не найдены.'));
                 }

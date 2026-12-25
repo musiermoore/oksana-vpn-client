@@ -111,7 +111,7 @@ Future<void> _open(WidgetTester tester, _Runtime runtime, _Checker checker,
 }
 
 Future<SettingsScreen> _settings(WidgetTester tester) async {
-  await tester.tap(find.byTooltip('Настройки'));
+  await tester.tap(find.text('Настройки').first);
   await tester.pumpAndSettle();
   return tester.widget<SettingsScreen>(find.byType(SettingsScreen));
 }

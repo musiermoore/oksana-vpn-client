@@ -90,3 +90,14 @@ set_target_properties(oksana_catalog_fixture PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
 )
 add_dependencies(oksana_catalog_fixture flutter_assemble)
+
+add_executable(oksana_worker_fixture EXCLUDE_FROM_ALL
+  "tests/window_worker_fixture.cpp"
+)
+apply_standard_settings(oksana_worker_fixture)
+target_compile_definitions(oksana_worker_fixture PRIVATE "NOMINMAX")
+target_include_directories(oksana_worker_fixture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(oksana_worker_fixture PRIVATE user32.lib ole32.lib)
+set_target_properties(oksana_worker_fixture PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+)

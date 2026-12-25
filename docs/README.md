@@ -14,6 +14,7 @@ Use this index to locate current engineering requirements. Read the relevant doc
 | CI, platform releases, tags, download catalog and collaborator access | [Independent platform releases](independent-platform-releases.md) |
 | Windows signing setup | [SignPath](signpath-windows.md) |
 | SignPath application/privacy/uninstall draft | [SignPath draft](signpath-privacy-uninstall-draft.md) |
+| Performance investigation, benchmarks, regression tests and Android APK sizes | [Performance validation](performance-validation.md) |
 | Platform-specific release notes | [Releases](releases/) |
 | Historical original implementation brief (not current requirements) | [Historical prompt](VPN_DESKTOP_PROMPT.md) |
 

@@ -36,7 +36,7 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine(), command_line_arguments_,
       protocol_registered_);
   windows_vpn_channel_ =
-      std::make_unique<WindowsVpnChannel>(flutter_controller_->engine());
+      std::make_unique<WindowsVpnChannel>(flutter_controller_->engine(), GetHandle());
   quick_actions_channel_ = std::make_unique<QuickActionsChannel>(
       flutter_controller_->engine(), GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
@@ -69,6 +69,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
   switch (message) {
+    case kVpnReply:
+    case kCatalogReply:
+      if (windows_vpn_channel_) windows_vpn_channel_->Drain(message);
+      return 0;
     case kActivateExistingWindow:
       RestoreAndFocus(hwnd);
       return 0;

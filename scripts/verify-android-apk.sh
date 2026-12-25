@@ -4,6 +4,13 @@ set -euo pipefail
 apk="${1:?APK path required}"
 version="${2:?Expected version required}"
 build="${3:?Expected build required}"
+abi="${4:-universal}"
+case "$abi" in
+  universal) ;;
+  arm64-v8a|armeabi-v7a|x86_64)
+    [[ "${apk##*/}" == "oksana-vpn-android-$abi.apk" ]] || exit 1 ;;
+  *) exit 1 ;;
+esac
 expected_signer="${EXPECTED_SIGNER:?Trusted certificate SHA-256 required}"
 [[ "$expected_signer" =~ ^[a-fA-F0-9]{64}$ ]] || { echo 'Invalid expected Android signer SHA-256.' >&2; exit 1; }
 : "${ANDROID_HOME:?Android SDK required}"
@@ -15,14 +22,6 @@ printf '%s\n' "$signer_info" | grep -Fx 'Verified using v2 scheme (APK Signature
 [[ "$(printf '%s' "$signer" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$expected_signer" | tr '[:upper:]' '[:lower:]')" ]] || { echo 'APK signer pin mismatch' >&2; exit 1; }
 badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")"
 printf '%s\n' "$badging" | grep -F "package: name='ru.oksana1984.oksanavpn' versionCode='$build' versionName='$version'"
-python3 - "$apk" <<'PYCODE'
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as apk:
-    names = set(apk.namelist())
-    actual = {name.split('/')[1] for name in names if name.startswith('lib/') and name.endswith('/libapp.so')}
-    assert actual == {'arm64-v8a', 'armeabi-v7a', 'x86_64'}, actual
-    notices = ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'NOTICES.Z', 'licenses/libXray-MIT.txt', 'licenses/Xray-core-MPL-2.0.txt']
-    assert all('assets/flutter_assets/' + notice in names for notice in notices), 'Missing bundled notices'
-    assert all('assets/xray/' + file in names for file in ('LICENSE','geoip.dat','geosite.dat')), 'Missing runtime notices or geodata'
-PYCODE
-shasum -a 256 "$apk"
+printf '%s\n' "$badging" | grep -Fx "sdkVersion:'26'"
+"$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
+python3 "$(dirname "$0")/verify_android_contents.py" "$apk" "$abi"

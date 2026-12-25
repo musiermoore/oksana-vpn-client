@@ -28,7 +28,8 @@ class WindowsTunRuntime implements VpnRuntime {
   String? _errorMessage;
   VpnDiagnostic? _diagnostic;
   bool _disposed = false;
-  bool _requestInProgress = false;
+  int _pendingRequests = 0;
+  int _commandGeneration = 0;
   Future<void> _requestTail = Future<void>.value();
 
   WindowsTunRuntime() {
@@ -65,10 +66,12 @@ class WindowsTunRuntime implements VpnRuntime {
           'Режим TUN недоступен на этом устройстве.');
     }
     if (_phase == VpnRuntimePhase.running ||
-        _phase == VpnRuntimePhase.starting) {
+        _phase == VpnRuntimePhase.starting ||
+        _phase == VpnRuntimePhase.stopping) {
       throw const VpnRuntimeException('VPN-туннель уже запущен.');
     }
 
+    final generation = ++_commandGeneration;
     _setPhase(VpnRuntimePhase.starting);
     _publish();
     var stage = 'prepare_config';
@@ -82,6 +85,7 @@ class WindowsTunRuntime implements VpnRuntime {
       final geoData = routingSettings.enabled
           ? await RoutingGeoDataLoader.download(routingSettings.activeTemplate)
           : const <String, List<int>>{};
+      if (_disposed || generation != _commandGeneration) return;
       stage = 'service_start';
       final response = await _request({
         'command': 'start',
@@ -91,18 +95,29 @@ class WindowsTunRuntime implements VpnRuntime {
         if (geoData['geositeData'] != null)
           'geositeData': Uint8List.fromList(geoData['geositeData']!),
       });
-      _applyState(response['state'] as String? ?? 'running');
+      if (_disposed || generation != _commandGeneration) return;
+      if (response['state'] != 'running') {
+        _startStatusPolling();
+        throw const VpnRuntimeException('Служба TUN не подтвердила запуск.');
+      }
+      _applyState('running');
       _startStatusPolling();
     } on PlatformException catch (error) {
+      if (_disposed || generation != _commandGeneration) return;
+      if (error.code == 'transport_unknown') {
+        _startStatusPolling();
+      }
       _diagnostic = VpnDiagnostic.fromError(error, stage: stage);
       _fail(_safePlatformError(error));
       throw VpnRuntimeException(_errorMessage!);
     } on VpnRuntimeException catch (error) {
+      if (_disposed || generation != _commandGeneration) return;
       _diagnostic =
           error.diagnostic ?? VpnDiagnostic.fromError(error, stage: stage);
       _fail(error.message);
       rethrow;
     } catch (error) {
+      if (_disposed || generation != _commandGeneration) return;
       _diagnostic = VpnDiagnostic.fromError(error, stage: stage);
       _fail(
           'Не удалось подготовить TUN-туннель. Проверьте профиль и соединение.');
@@ -288,11 +303,11 @@ class WindowsTunRuntime implements VpnRuntime {
   }
 
   Future<Map<String, dynamic>> _request(Map<String, Object?> request) async {
+    _pendingRequests++;
     final previousRequest = _requestTail;
     final gate = Completer<void>();
     _requestTail = gate.future;
     await previousRequest;
-    _requestInProgress = true;
     try {
       final response = await _channel
           .invokeMapMethod<String, dynamic>('request', request)
@@ -309,9 +324,10 @@ class WindowsTunRuntime implements VpnRuntime {
       }
       return response;
     } on TimeoutException {
+      if (!_disposed && request['command'] != 'status') _startStatusPolling();
       throw const VpnRuntimeException('Служба TUN не ответила вовремя.');
     } finally {
-      _requestInProgress = false;
+      _pendingRequests--;
       gate.complete();
     }
   }
@@ -319,11 +335,19 @@ class WindowsTunRuntime implements VpnRuntime {
   void _startStatusPolling() {
     _statusTimer?.cancel();
     _statusTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
-      if (_requestInProgress || _disposed) return;
+      if (_pendingRequests > 0 ||
+          _disposed ||
+          _phase == VpnRuntimePhase.starting ||
+          _phase == VpnRuntimePhase.stopping) {
+        return;
+      }
+      final generation = _commandGeneration;
       try {
         final response = await _request({'command': 'status'});
+        if (_disposed || generation != _commandGeneration) return;
         _applyState(response['state'] as String? ?? 'disconnected');
       } on Object {
+        if (_disposed || generation != _commandGeneration) return;
         if (_phase == VpnRuntimePhase.running) {
           _fail('Потеряна связь со службой TUN.');
         }
@@ -332,9 +356,10 @@ class WindowsTunRuntime implements VpnRuntime {
   }
 
   Future<void> _loadInitialStatus() async {
+    final generation = _commandGeneration;
     try {
       final response = await _request({'command': 'status'});
-      if (!_disposed) {
+      if (!_disposed && generation == _commandGeneration) {
         _applyState(response['state'] as String? ?? 'disconnected');
         if (_phase == VpnRuntimePhase.running) _startStatusPolling();
       }
@@ -389,12 +414,14 @@ class WindowsTunRuntime implements VpnRuntime {
   @override
   Future<void> disconnect() async {
     if (_phase == VpnRuntimePhase.disconnected) return;
+    ++_commandGeneration;
     _phase = VpnRuntimePhase.stopping;
     _publish();
     try {
       final response = await _request({'command': 'stop'});
       _applyState(response['state'] as String? ?? 'disconnected');
     } on Object {
+      if (!_disposed) _startStatusPolling();
       _fail(
           'Не удалось корректно остановить TUN. Запусти приложение снова и отключи VPN.');
       rethrow;
