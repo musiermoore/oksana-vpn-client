@@ -4,6 +4,8 @@ set -euo pipefail
 [[ "${GH_REPO:?}" == musiermoore/oksana-vpn-client ]]
 : "${PLATFORM:?}" "${TAG:?}" "${GITHUB_SHA:?}" "${WINDOWS_MODE:?}"
 version="$(python3 scripts/release_version.py name)"
+assets_dir="${RELEASE_ASSETS:-release-assets}"
+export RELEASE_ASSETS="$assets_dir"
 case "$PLATFORM" in
   android)
     [[ "$TAG" == "v$version" ]]
@@ -36,10 +38,12 @@ remote_tag_commit() {
 }
 existing_tag="$(remote_tag_commit)"
 [[ -z "$existing_tag" || "$existing_tag" == "$GITHUB_SHA" ]] || { echo 'Remote tag points to another source commit.' >&2; exit 1; }
-[[ "$(find release-assets -maxdepth 1 -type f | wc -l | tr -d ' ')" == 1 ]]
-[[ -f "release-assets/$artifact" ]]
+[[ "$(find "$assets_dir" -maxdepth 1 -type f | wc -l | tr -d ' ')" == 1 ]]
+[[ -f "$assets_dir/$artifact" ]]
 tmp="$(mktemp -d)"
 trap 'if [[ -d "$tmp/feed-tree" ]]; then git worktree remove --force "$tmp/feed-tree" || true; fi; rm -rf "$tmp"' EXIT
+# Restore the legacy Android pointer if the managed index was inadvertently promoted.
+python3 scripts/refresh-download-catalog.py --repair-legacy-pointer
 # Check platform-specific released versions independently, plus the Android-only
 # Latest bridge. Refuse noncanonical tag names and downgrades.
 gh release list --limit 1000 --json tagName,isLatest,isDraft,isPrerelease > "$tmp/releases.json"
@@ -78,7 +82,7 @@ if [[ "$eligible" == true ]]; then
     printf '%s  %s\n' 430b8e216532b48962d684864c839bcd97fdec02db7c8312a90fed43d75fa130 scripts/update-feed-seed.json | sha256sum --check --strict
     cp scripts/update-feed-seed.json "$tmp/previous.json"
   fi
-  python3 scripts/platform-release-feed.py --platform "$PLATFORM" --artifact "release-assets/$artifact" --previous "$tmp/previous.json" --output "$tmp/merged.json" --release-entry release-assets/manifest.json
+  python3 scripts/platform-release-feed.py --platform "$PLATFORM" --artifact "$assets_dir/$artifact" --previous "$tmp/previous.json" --output "$tmp/merged.json" --release-entry "$assets_dir/manifest.json"
 fi
 # Same immutable release may be resumed only with EXACT original bytes (rerun
 # failed publish job, not the builders). Drafts with partial or differing assets
@@ -86,17 +90,25 @@ fi
 if gh release view "$TAG" --json isDraft,isPrerelease,assets,tagName > "$tmp/remote-release.json" 2>/dev/null; then
   echo 'Existing release: verify exact asset bytes before safe resume.'
 else
-  args=("$TAG" --target "$GITHUB_SHA" --title "$title" --draft)
-  if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--verify-tag); fi
-  gh release create "${args[@]}" --notes "$notes" release-assets/*
+  # Draft releases need not create a Git ref until publication. Create the
+  # immutable lightweight tag explicitly after artifact and version checks.
+  if [[ -z "$(remote_tag_commit)" ]]; then
+    git push origin "$GITHUB_SHA:refs/tags/$TAG"
+  fi
+  [[ "$(remote_tag_commit)" == "$GITHUB_SHA" ]] || { echo 'Release tag points to another source commit.' >&2; exit 1; }
+  args=("$TAG" --verify-tag --title "$title" --draft)
+  printf '%s\n' "$notes" > "$tmp/notes.md"
+  changelog="docs/releases/$version-$PLATFORM.md"
+  if [[ -f "$changelog" ]]; then printf '\n' >> "$tmp/notes.md"; cat "$changelog" >> "$tmp/notes.md"; fi
+  gh release create "${args[@]}" --notes-file "$tmp/notes.md" "$assets_dir"/*
   gh release view "$TAG" --json isDraft,isPrerelease,assets,tagName > "$tmp/remote-release.json"
 fi
 [[ "$(remote_tag_commit)" == "$GITHUB_SHA" ]] || { echo 'Release tag points to another source commit.' >&2; exit 1; }
 python3 - "$tmp/remote-release.json" "$TAG" <<'PY'
-import hashlib,json,pathlib,sys
+import hashlib,json,os,pathlib,sys
 release=json.load(open(sys.argv[1]))
 assert release['tagName']==sys.argv[2] and not release['isPrerelease']
-paths={p.name:p for p in pathlib.Path('release-assets').iterdir() if p.is_file()}
+paths={p.name:p for p in pathlib.Path(os.environ['RELEASE_ASSETS']).iterdir() if p.is_file()}
 assert len(release['assets'])==len(paths) and {a['name'] for a in release['assets']}==set(paths)
 for asset in release['assets']:
     path=paths[asset['name']]
@@ -131,6 +143,3 @@ if [[ "$eligible" == true ]]; then
     [[ "$(git ls-remote --heads origin refs/heads/update-feed | cut -f1)" == "$(git -C "$tmp/feed-tree" rev-parse HEAD)" ]]
   fi
 fi
-
-# Catalog contains links only; it is deliberately not the trusted update feed.
-python3 scripts/refresh-download-catalog.py --apply

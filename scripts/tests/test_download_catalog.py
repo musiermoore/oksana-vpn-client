@@ -55,5 +55,23 @@ class TestCatalog(unittest.TestCase):
         with self.assertRaises(ValueError): catalog.catalog_candidates([valid],wrong)
         with self.assertRaises(ValueError): catalog.choose(catalog.catalog_candidates([valid,release('v0.2.2',catalog.NAMES['android'],'b'*64)],metadata))
 
+    def test_recover_only_verified_android_from_promoted_managed_catalog(self):
+        old=release('v0.2.2',catalog.NAMES['android'],'a'*64)
+        new=release('v0.2.3',catalog.NAMES['android'],'b'*64)
+        prior=catalog.catalog_candidates([old], metadata)
+        index={'tag_name':'latest','draft':False,'prerelease':False,'assets':[],
+               'body':catalog.render(prior)}
+        self.assertEqual(catalog.recovery_android_candidate(index,[old,new],metadata)['tag'],'v0.2.3')
+        crlf={**index,'body':index['body'].replace('\n','\r\n')}
+        self.assertEqual(catalog.recovery_android_candidate(crlf,[old,new],metadata)['tag'],'v0.2.3')
+        with self.assertRaises(ValueError):
+            catalog.recovery_android_candidate(index,[],metadata)
+        with self.assertRaises(ValueError):
+            catalog.recovery_android_candidate({**index,'body':'not managed'},[old],metadata)
+        with self.assertRaises(ValueError):
+            catalog.recovery_android_candidate({**index,'tag_name':'windows-v0.2.2'},[old],metadata)
+        with self.assertRaises(ValueError):
+            catalog.recovery_android_candidate(index,[release('v0.2.1',catalog.NAMES['android'],'c'*64)],metadata)
+
 
 if __name__=='__main__': unittest.main()

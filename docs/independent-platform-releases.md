@@ -6,25 +6,27 @@ One source repository, one `app/pubspec.yaml` semantic version, one release buil
 
 Version-specific human-readable notes for 0.2.2 are in [Android](releases/0.2.2-android.md), [Windows](releases/0.2.2-windows.md) and [macOS](releases/0.2.2-macos.md); preserve signing and manual-distribution caveats when using them in the GitHub release description. Before publishing, verify a build-only Android and Windows run from the exact reviewed main commit. Local debug/portable artifacts are not production update assets.
 
-In the GitHub Actions **Build and release Oksana VPN** workflow, choose `platform=android` or `platform=windows`. With `publish=false` (default), only the chosen platform is built and its verified artifact is uploaded to Actions. No release, tag or update feed is changed. Each workflow runs the common updater tests, then its chosen native builder/verifier; the other builder skips entirely.
+In GitHub Actions, open **Build and release Oksana VPN** → **Run workflow** on `main`:
 
-After an authorized version bump and commit/push to `main`, choose one publication route:
+- `platform=all` (default) builds Android universal and Windows x64 in parallel after the shared checks. Select `android` or `windows` to build just one.
+- `version` is optional: leave it blank to use `app/pubspec.yaml`, or enter the matching `x.y.z` / `vX.Y.Z`. Bump and commit the pubspec before a new version. A mismatch fails before building.
+- `windows_mode=unsigned-manual` (default until signing is available) produces a manual-only installer; no certificate settings are needed. Select `signed` only after SignPath/PFX and verified signer pins are configured.
+- `publish=true` (default) creates the necessary immutable version tags and releases automatically after the selected builders succeed. Uncheck it to upload CI artifacts only.
 
 ```sh
-# Example only: Android 0.2.2. This tag becomes Latest for legacy clients.
-# git tag v0.2.2
-# git push origin refs/tags/v0.2.2
+# One dispatch builds both, publishes Android vX.Y.Z and Windows windows-vX.Y.Z.
+gh workflow run build-client-update.yml --ref main -f platform=all -f publish=true
 
-# Example only: Windows 0.2.2, independent release and NOT Latest.
-# git tag windows-v0.2.2
-# git push origin refs/tags/windows-v0.2.2
+# Optional: publish only Android or Windows at the same committed version.
+gh workflow run build-client-update.yml --ref main -f platform=android -f publish=true
+gh workflow run build-client-update.yml --ref main -f platform=windows -f publish=true
 
-# Or explicitly choose one platform via manual workflow (no tag push needed):
-# gh workflow run build-client-update.yml --ref main -f platform=android -f publish=true
-# gh workflow run build-client-update.yml --ref main -f platform=windows -f publish=true
+# Tag-triggered single-platform publication is also supported:
+# git tag vX.Y.Z && git push origin refs/tags/vX.Y.Z
+# git tag windows-vX.Y.Z && git push origin refs/tags/windows-vX.Y.Z
 ```
 
-Tags must match the source semantic version exactly and point to a main-history commit. The same tag cannot be reused for a different source or artifact. The Android signing certificate must match the configured stable pin; Windows SignPath/PFX verification remains mandatory unless the owner explicitly sets `OKSANA_WINDOWS_UNSIGNED_MANUAL_TAG` to the exact **Windows platform tag**, e.g. `windows-v0.2.2`. That opt-in is version-scoped, never a fallback after signing failed. Manual unsigned Windows builds have no embedded update endpoint, no publisher pin and no manifest. They cannot change/remove a previous valid signed Windows feed entry. Users need one manual signed upgrade to establish the trusted publisher pin.
+Tag references must match the source semantic version exactly and point to a main-history commit. Never reuse a published tag for a different source or artifact. Android uses the existing trusted release certificate; Windows unsigned manual artifacts have no update endpoint, publisher pin or manifest, and cannot change a previous signed Windows feed entry. Selecting signed never falls back to unsigned on a signing failure. Users need one manual signed upgrade to establish the trusted Windows publisher pin. macOS remains local-only.
 
 ## Compatibility and stable feed
 
@@ -38,7 +40,7 @@ https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/mani
 
 The client trusts cross-origin GitHub release assets only for this exact public repository/branch/path. Android entries still require `vX.Y.Z`; Windows entries require `windows-vX.Y.Z`. Artifact URLs cannot use Latest, different repositories, credentials, query strings, or arbitrary CDN links. GitHub's existing narrow signed CDN redirect handling remains. APK and Authenticode validation, exact package/product version and pinned Windows publisher checks are unchanged. Mac is deliberately manual only in this feed.
 
-The first successful eligible platform release initializes `update-feed` using the pinned SHA256-verified Android 0.2.1 manifest already published. No feed branch or release is created merely by deploying this code. Publication is serialized; after the selected installer has been verified, its release is created as draft and uploaded hashes/sizes are checked. Then the release is made public (Android Latest or Windows explicitly not Latest). Finally the new feed is one normal forward-only Git commit, not a mutable release asset overwritten in place. The other platform's existing entry is preserved exactly. Versions cannot decrease or replace a same-version entry with different bytes. If another writer races or publication fails, the previous feed remains intact; rerun **only the failed publication job**, which reuses the already built artifact. A published release can resume feed synchronization only if its exact original asset names, sizes and digests match. Never force-push the feed branch or overwrite a partially uploaded draft; inspect drafts manually. The workflow uses contents-write only in publication, with the signing secrets confined to their builder.
+The first successful eligible platform release initializes `update-feed` using the pinned SHA256-verified Android 0.2.1 manifest already published. No feed branch or release is created merely by deploying this code. Publication is serialized; with all selected, both builders must succeed first. The publisher creates each missing immutable tag, creates its draft release, and checks uploaded hashes/sizes. Then the release is made public (Android Latest or Windows explicitly not Latest). Finally the new feed is one normal forward-only Git commit, not a mutable release asset overwritten in place. The other platform's existing entry is preserved exactly. Versions cannot decrease or replace a same-version entry with different bytes. If another writer races or publication fails, the previous feed remains intact; rerun **only the failed publication job**, which reuses the already built artifact. A published release can resume feed synchronization only if its exact original asset names, sizes and digests match. Never force-push the feed branch or overwrite a partially uploaded draft; inspect drafts manually. The workflow uses contents-write only in publication, with the signing secrets confined to their builder.
 
 This means Android and Windows can ship in any order; Android legacy upgrades work as long as future manual releases never claim Latest. If the branch is briefly absent before initial feed publication, old Android clients still use the legacy endpoint; a new build-only artifact has no live feed until an eligible release initializes it. No unsafe fallback occurs.
 
@@ -62,4 +64,4 @@ Do not use the example until the source tag exists and the actual local DMG pass
 
 Share [Latest downloads](https://github.com/musiermoore/oksana-vpn-client/releases/tag/latest) with users. This is a fixed `latest` tag used solely for a human-readable page with direct versioned installer links, version/size/SHA-256 and signing/manual-install labels. The page has **no uploaded installer or manifest assets**, never moves its tag, and is explicitly not GitHub's special Latest release. `/releases/latest/download/manifest.json` remains the old Android update bridge. The independent update feed remains the verified `update-feed` branch and never reads the catalog.
 
-The platform publication job refreshes the page after successfully publishing the verified version and updating the feed, if eligible. A manually published/edited `macos-vX.Y.Z` release with a valid local descriptor triggers the same serialized refresh. You can also run **Refresh public download page** from Actions on `main` (or `gh workflow run refresh-download-catalog.yml --ref main`); it does not build or upload any installer, change versioned release assets or tags, change the feed, or promote itself to Latest. It rejects a downgrade or changed same-version bytes instead of dropping a previous valid platform.
+The publication job refreshes the page once after successfully publishing the selected platforms and updating the eligible feed. If the managed links-only catalog is accidentally set as GitHub Latest, the publisher restores the newest verified Android release without guessing a tag or changing its assets. A manually published/edited `macos-vX.Y.Z` release with a valid local descriptor triggers the same serialized refresh. You can also run **Refresh public download page** from Actions on `main` (or `gh workflow run refresh-download-catalog.yml --ref main`); it does not build or upload any installer, change versioned release assets or tags, change the feed, or promote itself to Latest. It rejects a downgrade or changed same-version bytes instead of dropping a previous valid platform.

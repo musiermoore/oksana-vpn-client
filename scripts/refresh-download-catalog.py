@@ -139,7 +139,7 @@ def render(rows):
 
 
 def previous_rows(body):
-    m=re.search(r'<!-- '+MARKER+r'\n(.*?)\n-->',body or '',re.S)
+    m=re.search(r'<!-- '+MARKER+r'\r?\n(.*?)\r?\n-->',body or '',re.S)
     if not m: raise ValueError('Existing latest release is not a managed download catalog; refusing to overwrite')
     rows=json.loads(m[1]);
     if not isinstance(rows,list): raise ValueError('Invalid existing catalog')
@@ -156,9 +156,49 @@ def legacy_pointer():
     return release['tag_name'],manifest['sha256']
 
 
+def recovery_android_candidate(index, releases, reader=read_json_asset):
+    """Recover only a promoted managed index, never an arbitrary Latest release."""
+    if (index.get('tag_name') != 'latest' or index.get('draft') or
+        index.get('prerelease') or index.get('assets')):
+        raise ValueError('Refusing to repair an unrecognized Latest release')
+    prior = [r for r in previous_rows(index.get('body')) if r['platform']=='android']
+    if len(prior) != 1:
+        raise ValueError('Managed download index must contain a verified Android entry')
+    candidates = []
+    for release in releases:
+        if release.get('draft') or release.get('prerelease'): continue
+        if not re.fullmatch('v'+VERSION, release['tag_name']): continue
+        row = signed_candidate(release, 'android', release['tag_name'][1:], reader)
+        if row: candidates.append(row)
+    rows = choose(candidates, prior)
+    if len(rows) != 1:
+        raise ValueError('No verified Android release to restore')
+    return rows[0]
+
+
+def repair_legacy_pointer():
+    release = api(f'repos/{REPO}/releases/latest')
+    if release.get('tag_name') != 'latest':
+        return legacy_pointer()
+    releases = [r for page in api(f'repos/{REPO}/releases?per_page=100','--paginate','--slurp') for r in page]
+    candidate = recovery_android_candidate(release, releases)
+    gh('release','edit',candidate['tag'],'--repo',REPO,'--latest')
+    pointer = legacy_pointer()
+    if pointer[0] != candidate['tag']:
+        raise ValueError('Failed to restore the verified Android Latest release')
+    print(f'Restored Android Latest: {pointer[0]}')
+    return pointer
+
+
 def main():
-    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--apply',action='store_true',help='Create or edit public download page'); args=p.parse_args()
-    pointer=legacy_pointer()
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--apply',action='store_true',help='Create or edit public download page')
+    p.add_argument('--repair-legacy-pointer',action='store_true',help='Restore verified Android Latest if the managed index was promoted')
+    args=p.parse_args()
+    if args.repair_legacy_pointer:
+        repair_legacy_pointer()
+        return
+    pointer=repair_legacy_pointer() if args.apply else legacy_pointer()
     releases=[r for page in api(f'repos/{REPO}/releases?per_page=100','--paginate','--slurp') for r in page]
     existing=next((r for r in releases if r['tag_name']=='latest'),None)
     if existing and existing.get('assets'): raise ValueError('Managed catalog may not contain installer assets')
@@ -176,7 +216,7 @@ def main():
         # Never elect this index as GitHub's Latest; legacy Android must retain its manifest.
         gh('release','edit','latest','--repo',REPO,'--title','Latest downloads','--notes-file',str(notes),'--draft=false','--latest=false')
     page=api(f'repos/{REPO}/releases/tags/latest')
-    if page.get('draft') or page.get('assets') or previous_rows(page['body'])!=rows or legacy_pointer()!=pointer:
+    if page.get('draft') or page.get('assets') or previous_rows(page['body'])!=rows or repair_legacy_pointer()!=pointer:
         raise ValueError('Catalog publication or unchanged legacy Latest verification failed')
     print(f'Published {BASE}/tag/latest; GitHub Latest unchanged: {pointer[0]}')
     print('Linked:', ', '.join(f"{r['platform']} {r['version']} ({r['mode']})" for r in rows))

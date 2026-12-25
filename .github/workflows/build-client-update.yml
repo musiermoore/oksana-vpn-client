@@ -1,19 +1,28 @@
 name: Build and release Oksana VPN
 
-# Build-only by default. A tag push or the explicit publish checkbox is the
-# sole path to a GitHub Release. Pull requests never invoke signing jobs.
+# One dispatch can build both hosted platforms and publish their versioned
+# releases. Uncheck publish for artifact-only builds. No PR signing jobs.
 on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Build exactly one platform
+        description: Platforms to build (all = Android + Windows)
         type: choice
-        options: [android, windows]
-        default: android
+        options: [all, android, windows]
+        default: all
+      version:
+        description: Optional version or vX.Y.Z; must match app/pubspec.yaml
+        type: string
+        required: false
+      windows_mode:
+        description: Windows distribution (unsigned is manual-install only)
+        type: choice
+        options: [unsigned-manual, signed]
+        default: unsigned-manual
       publish:
-        description: Publish this platform after its verified installer builds
+        description: Publish selected platforms and create their version tags
         type: boolean
-        default: false
+        default: true
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+', 'windows-v[0-9]+.[0-9]+.[0-9]+'] # Plain Android tags preserve old update clients; Windows tags are independent.
 
@@ -32,7 +41,8 @@ jobs:
       platform: ${{ steps.version.outputs.platform }}
       version: ${{ steps.version.outputs.version }}
       build: ${{ steps.version.outputs.build }}
-      tag: ${{ steps.version.outputs.tag }}
+      android_tag: ${{ steps.version.outputs.android_tag }}
+      windows_tag: ${{ steps.version.outputs.windows_tag }}
       manifest_url: ${{ steps.version.outputs.manifest_url }}
       windows_mode: ${{ steps.version.outputs.windows_mode }}
     steps:
@@ -43,8 +53,9 @@ jobs:
       - name: Validate release source and exact pubspec version
         id: version
         env:
-          UNSIGNED_WINDOWS_TAG: ${{ vars.OKSANA_WINDOWS_UNSIGNED_MANUAL_TAG }}
           REQUESTED_PLATFORM: ${{ inputs.platform }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_WINDOWS_MODE: ${{ inputs.windows_mode }}
         shell: bash
         run: |
           set -euo pipefail
@@ -54,35 +65,18 @@ jobs:
           elif [[ "$GITHUB_REF" != refs/heads/main ]]; then
             echo 'Run release builds from main.' >&2; exit 1
           fi
-          python3 - <<'PYCODE'
-          import os, sys
-          sys.path.insert(0, 'scripts')
-          from release_version import release_version
-          name, build = release_version()
-          platform = ('windows' if os.environ['GITHUB_REF_NAME'].startswith('windows-v') else 'android') if os.environ['GITHUB_REF_TYPE'] == 'tag' else os.environ.get('REQUESTED_PLATFORM')
-          if platform not in ('android', 'windows'):
-              raise SystemExit('Choose exactly one release platform.')
-          tag = f'windows-v{name}' if platform == 'windows' else f'v{name}'
-          if os.environ['GITHUB_REF_TYPE'] == 'tag' and os.environ['GITHUB_REF_NAME'] != tag:
-              raise SystemExit(f'Tag must exactly match selected platform and pubspec: {tag}')
-          # Explicit *version-specific* owner opt-in: never automatic fallback.
-          mode = 'unsigned-manual' if platform == 'windows' and os.environ.get('UNSIGNED_WINDOWS_TAG') == tag else 'signed'
-          print(f'Windows release mode: {mode}')
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              for key, value in {'platform':platform, 'version':name, 'build':build, 'tag':tag,
-                  'windows_mode':mode, 'manifest_url':'https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/manifest.json'}.items():
-                  print(f'{key}={value}', file=out)
-          PYCODE
-          tag="$(sed -n 's/^tag=//p' "$GITHUB_OUTPUT")"
-          if git show-ref --verify --quiet "refs/tags/$tag"; then
-            [[ "$(git rev-list -n 1 "$tag")" == "$(git rev-parse HEAD)" ]] || { echo 'Existing release tag points to another commit.' >&2; exit 1; }
-          fi
+          python3 scripts/release_plan.py
+          for tag in $(sed -n -e 's/^android_tag=//p' -e 's/^windows_tag=//p' "$GITHUB_OUTPUT"); do
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              [[ "$(git rev-list -n 1 "$tag")" == "$(git rev-parse HEAD)" ]] || { echo "Existing release tag $tag points to another commit; use a new version." >&2; exit 1; }
+            fi
+          done
 
       - uses: ./.github/actions/setup-flutter
       - uses: ./.github/actions/common-flutter-tests
 
   android:
-    if: needs.prepare.outputs.platform == 'android'
+    if: needs.prepare.outputs.platform == 'android' || needs.prepare.outputs.platform == 'all'
     needs: prepare
     runs-on: ubuntu-latest
     env:
@@ -135,7 +129,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    if: needs.prepare.outputs.platform == 'windows'
+    if: needs.prepare.outputs.platform == 'windows' || needs.prepare.outputs.platform == 'all'
     needs: prepare
     runs-on: windows-2022
     permissions:
@@ -287,9 +281,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    # The unselected platform intentionally skips. Fail closed if selected builder
-    # failed; never use its absence as a reason to release another platform.
-    if: always() && !cancelled() && needs.prepare.result == 'success' && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) && ((needs.prepare.outputs.platform == 'android' && needs.android.result == 'success' && needs.windows.result == 'skipped') || (needs.prepare.outputs.platform == 'windows' && needs.windows.result == 'success' && needs.android.result == 'skipped'))
+    # With all selected, wait for BOTH verified installers. The single publisher
+    # serializes repository writes and is safe to rerun with the original artifacts.
+    if: always() && !cancelled() && needs.prepare.result == 'success' && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) && ((needs.prepare.outputs.platform == 'all' && needs.android.result == 'success' && needs.windows.result == 'success') || (needs.prepare.outputs.platform == 'android' && needs.android.result == 'success' && needs.windows.result == 'skipped') || (needs.prepare.outputs.platform == 'windows' && needs.windows.result == 'success' && needs.android.result == 'skipped'))
     needs: [prepare, android, windows]
     runs-on: ubuntu-latest
     concurrency:
@@ -300,18 +294,35 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      PLATFORM: ${{ needs.prepare.outputs.platform }}
-      TAG: ${{ needs.prepare.outputs.tag }}
       WINDOWS_MODE: ${{ needs.prepare.outputs.windows_mode }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          # Needed only by this repository-write job for the atomic FF feed push.
           persist-credentials: true
       - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.android_tag != ''
         with:
-          name: ${{ needs.prepare.outputs.platform == 'android' && 'oksana-android-signed-update' || (needs.prepare.outputs.windows_mode == 'signed' && 'oksana-windows-signed-update' || 'oksana-windows-manual-release') }}
-          path: release-assets
-      - name: Publish one immutable platform release and atomically advance eligible feed
+          name: oksana-android-signed-update
+          path: release-assets/android
+      - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.windows_tag != ''
+        with:
+          name: ${{ needs.prepare.outputs.windows_mode == 'signed' && 'oksana-windows-signed-update' || 'oksana-windows-manual-release' }}
+          path: release-assets/windows
+      - name: Publish Android release and update feed
+        if: needs.prepare.outputs.android_tag != ''
+        env:
+          PLATFORM: android
+          TAG: ${{ needs.prepare.outputs.android_tag }}
+          RELEASE_ASSETS: release-assets/android
         run: bash scripts/publish-platform-release.sh
+      - name: Publish Windows release
+        if: needs.prepare.outputs.windows_tag != ''
+        env:
+          PLATFORM: windows
+          TAG: ${{ needs.prepare.outputs.windows_tag }}
+          RELEASE_ASSETS: release-assets/windows
+        run: bash scripts/publish-platform-release.sh
+      - name: Refresh common downloads page
+        run: python3 scripts/refresh-download-catalog.py --apply
