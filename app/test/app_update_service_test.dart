@@ -37,12 +37,19 @@ Map<String, Object> _asset(
 String _manifest(List<Map<String, Object>> assets) =>
     jsonEncode({'schema': 1, 'releases': assets});
 
-String _manualCatalog(List<Map<String, Object>> rows) => jsonEncode({
-      'tag_name': 'latest',
-      'draft': false,
-      'prerelease': false,
-      'body': '<!-- oksana-download-catalog-v1\n${jsonEncode(rows)}\n-->',
-    });
+String _manualCatalog(List<Map<String, Object>> rows, {String? tag}) {
+  final versions = rows
+      .map((row) =>
+          AppReleaseVersion.fromSemanticVersion(row['version'] as String))
+      .toList()
+    ..sort((a, b) => b.compareTo(a));
+  return jsonEncode({
+    'tag_name': tag ?? 'v${versions.first.name}',
+    'draft': false,
+    'prerelease': false,
+    'body': '<!-- oksana-download-catalog-v2\n${jsonEncode(rows)}\n-->',
+  });
+}
 
 Map<String, Object> _manualRow(
     {String platform = 'windows', String version = '0.2.3'}) {
@@ -90,12 +97,21 @@ void main() {
         'windows', 'x64', AppReleaseVersion.fromSemanticVersion('0.2.2'));
     final mac = AppUpdateTarget(
         'macos', 'arm64', AppReleaseVersion.fromSemanticVersion('0.2.2'));
-    final rows = [_manualRow(), _manualRow(platform: 'macos')];
+    final rows = [
+      _manualRow(),
+      _manualRow(platform: 'macos', version: '0.2.4')
+    ];
     final windows = selectManualDesktopRelease(_manualCatalog(rows), win)!;
     final macos = selectManualDesktopRelease(_manualCatalog(rows), mac)!;
     expect(windows.manualOnly, isTrue);
     expect(windows.manualMode, 'unsigned-manual');
     expect(macos.manualMode, 'macos-manual');
+    expect(macos.version.name, '0.2.4');
+    for (final tag in ['latest', 'v0.2.3', 'macos-v0.2.4']) {
+      expect(
+          () => selectManualDesktopRelease(_manualCatalog(rows, tag: tag), win),
+          throwsFormatException);
+    }
     expect(windows.version.toString(), '0.2.3+2004');
     expect(matchesOfficialManualRelease(windows, win), isTrue);
     expect(matchesOfficialManualRelease(windows, mac), isFalse);
@@ -530,10 +546,11 @@ void main() {
   test(
       'GitHub release asset must use exact repository and immutable version tag',
       () {
-    final github = Uri.parse(
-        'https://github.com/musiermoore/oksana-vpn-client/releases/latest/download/manifest.json');
+    final github = Uri.parse(officialPlatformFeedUrl);
     const base = 'https://github.com/musiermoore/oksana-vpn-client/releases';
-    final good = _asset(url: '$base/download/v0.2.0/app.apk', build: 2001);
+    final good = _asset(
+        url: '$base/download/android-v0.2.0/oksana-vpn-android.apk',
+        build: 2001);
     expect(
         selectAppUpdateRelease(_manifest([good]), github, _target)
             ?.version
@@ -541,10 +558,11 @@ void main() {
         2001);
     for (final url in [
       '$base/latest/download/app.apk',
-      '$base/download/v0.2.1/app.apk',
-      'https://github.com/other/oksana-vpn-client/releases/download/v0.2.0/app.apk',
-      'https://github.com/musiermoore/other/releases/download/v0.2.0/app.apk',
-      '$base/download/v0.2.0/app.apk?foo=bar',
+      '$base/download/v0.2.0/oksana-vpn-android.apk',
+      '$base/download/android-v0.2.1/oksana-vpn-android.apk',
+      'https://github.com/other/oksana-vpn-client/releases/download/android-v0.2.0/oksana-vpn-android.apk',
+      'https://github.com/musiermoore/other/releases/download/android-v0.2.0/oksana-vpn-android.apk',
+      '$base/download/android-v0.2.0/oksana-vpn-android.apk?foo=bar',
       'https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/blob?sig=x',
     ]) {
       expect(
@@ -564,7 +582,7 @@ void main() {
         arch: 'universal',
         version: '0.2.2',
         build: 2003,
-        url: '$base/download/v0.2.2/oksana-vpn-android.apk');
+        url: '$base/download/android-v0.2.2/oksana-vpn-android.apk');
     final win = _asset(
         platform: 'windows',
         arch: 'x64',
@@ -620,21 +638,22 @@ void main() {
   });
 
   test(
-      'GitHub redirects permit only same asset pinning and exact HTTPS release CDN',
+      'GitHub redirects permit only immutable platform assets to exact release CDN',
       () {
     const base = 'https://github.com/musiermoore/oksana-vpn-client/releases';
-    final latest = Uri.parse('$base/latest/download/manifest.json');
-    final tag = Uri.parse('$base/download/v0.2.0/manifest.json');
+    final feed = Uri.parse(officialPlatformFeedUrl);
+    final tag =
+        Uri.parse('$base/download/android-v0.2.0/oksana-vpn-android.apk');
     final cdn = Uri.parse(
         'https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/blob?sig=example');
-    expect(canFollowAppUpdateRedirect(latest, latest, tag), isTrue);
-    expect(canFollowAppUpdateRedirect(latest, tag, cdn), isTrue);
-    expect(canFollowAppUpdateRedirect(latest, latest, cdn), isTrue);
-    expect(canFollowAppUpdateRedirect(latest, cdn, cdn), isFalse);
+    expect(canFollowAppUpdateRedirect(feed, tag, cdn), isTrue);
+    expect(canFollowAppUpdateRedirect(feed, feed, cdn), isFalse);
+    expect(canFollowAppUpdateRedirect(feed, cdn, cdn), isFalse);
     expect(canFollowAppUpdateRedirect(_origin, _origin, cdn), isFalse);
     for (final invalid in [
-      '$base/download/v0.2.0/app.apk',
-      'https://github.com/other/repo/releases/download/v0.2.0/manifest.json',
+      '$base/download/android-v0.2.0/app.apk',
+      '$base/latest/download/oksana-vpn-android.apk',
+      'https://github.com/other/repo/releases/download/android-v0.2.0/oksana-vpn-android.apk',
       'https://github.com/musiermoore/oksana-vpn-client/issues',
       'https://release-assets.githubusercontent.com.attacker.test/github-production-release-asset-2e65be/blob?sig=example',
       'https://raw.githubusercontent.com/github-production-release-asset-2e65be/blob?sig=example',
@@ -643,29 +662,30 @@ void main() {
       'https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/blob',
       'https://release-assets.githubusercontent.com/not-release?sig=example',
     ]) {
-      expect(canFollowAppUpdateRedirect(latest, latest, Uri.parse(invalid)),
-          isFalse);
+      expect(
+          canFollowAppUpdateRedirect(feed, tag, Uri.parse(invalid)), isFalse);
     }
-    expect(canFollowAppUpdateRedirect(latest, tag, latest), isFalse);
+    expect(
+        canFollowAppUpdateRedirect(feed,
+            Uri.parse('$base/download/v0.2.0/oksana-vpn-android.apk'), cdn),
+        isFalse);
   });
 
-  test('checks GitHub manifest through narrowly validated redirect chain',
+  test('checks stable platform feed directly without legacy redirects',
       () async {
     const base = 'https://github.com/musiermoore/oksana-vpn-client/releases';
-    final latest = Uri.parse('$base/latest/download/manifest.json');
-    final tag = Uri.parse('$base/download/v0.2.0/manifest.json');
-    final cdn = Uri.parse(
-        'https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/blob?sig=example');
+    final feed = Uri.parse(officialPlatformFeedUrl);
     final client = _Client.chain([
-      _Response([], statusCode: HttpStatus.found, redirect: tag.toString()),
-      _Response([], statusCode: HttpStatus.found, redirect: cdn.toString()),
-      _Response(utf8.encode(_manifest(
-          [_asset(url: '$base/download/v0.2.0/app.apk', build: 2001)]))),
+      _Response(utf8.encode(_manifest([
+        _asset(
+            url: '$base/download/android-v0.2.0/oksana-vpn-android.apk',
+            build: 2001)
+      ]))),
     ]);
     final service = AppUpdateService(
-        manifestUrl: latest.toString(), clientFactory: () => client);
+        manifestUrl: feed.toString(), clientFactory: () => client);
     expect((await service.check(target: _target))?.version.build, 2001);
-    expect(client.urls, [latest, tag, cdn]);
+    expect(client.urls, [feed]);
     expect(
         client.requests.every((request) => !request.followRedirects), isTrue);
   });

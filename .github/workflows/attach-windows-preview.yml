@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       preview_tag:
-        description: Existing vX.Y.Z-preview.N prerelease tag
+        description: Existing windows-vX.Y.Z-preview.N prerelease tag
         required: true
         type: string
       installer_sha256:
@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          [[ "$PREVIEW_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]
+          [[ "$PREVIEW_TAG" =~ ^windows-v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]
           [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{64}$ ]]
           RUN_HEAD=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq 'select(.conclusion == "success" and .event == "workflow_dispatch" and .head_branch == "main" and .path == ".github/workflows/build-windows.yml") | .head_sha')
           test -n "$RUN_HEAD"

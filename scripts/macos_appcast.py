@@ -49,7 +49,7 @@ def make_xml(version, size, digest, archive_signature):
     rss=ET.Element('rss',{'version':'2.0'})
     channel=ET.SubElement(rss,'channel')
     ET.SubElement(channel,'title').text='Oksana VPN Client macOS'
-    ET.SubElement(channel,'link').text='https://github.com/musiermoore/oksana-vpn-client/releases/tag/latest'
+    ET.SubElement(channel,'link').text='https://github.com/musiermoore/oksana-vpn-client/releases/latest'
     item=ET.SubElement(channel,'item')
     ET.SubElement(item,'title').text=f'Oksana VPN Client {version}'
     ET.SubElement(item,f'{{{SP}}}version').text=str(build_for(version))

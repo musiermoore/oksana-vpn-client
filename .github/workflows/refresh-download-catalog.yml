@@ -24,4 +24,6 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+      - name: Validate release metadata scripts
+        run: python3 -m unittest discover -s scripts/tests -q
       - run: python3 scripts/refresh-download-catalog.py --apply

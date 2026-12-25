@@ -34,7 +34,7 @@ def tag_for(platform, version):
     version_parts(version)
     if platform not in PLATFORMS:
         raise ValueError('Unknown platform')
-    return f'v{version}' if platform == 'android' else f'{platform}-v{version}'
+    return f'{platform}-v{version}'
 
 
 def artifact_url(platform, version):

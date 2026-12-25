@@ -13,10 +13,10 @@ import 'windows_update_signing.dart';
 const appUpdateManifestUrl =
     String.fromEnvironment('OKSANA_UPDATE_MANIFEST_URL');
 const officialPlatformFeedUrl =
-    'https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/manifest.json';
+    'https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/platforms.json';
 const _officialRepository = 'musiermoore/oksana-vpn-client';
 const officialManualDownloadCatalogUrl =
-    'https://api.github.com/repos/musiermoore/oksana-vpn-client/releases/tags/latest';
+    'https://api.github.com/repos/musiermoore/oksana-vpn-client/releases/latest';
 const _windowsSignerSha256 =
     String.fromEnvironment('OKSANA_UPDATE_WINDOWS_SIGNER_SHA256');
 
@@ -135,9 +135,9 @@ bool _safeHttps(Uri uri) =>
 
 /// GitHub Releases is the only supported exception to the no-redirect rule.
 /// The trusted initial URL must address an actual asset in the configured repo;
-/// a redirect may pin `latest` to the same asset at a tag, then transition to
-/// GitHub's exact release-asset CDN host. No auth or cookies are sent.
-({String repository, String? tag, String asset})? _githubReleaseAsset(Uri uri) {
+/// redirects go only from an immutable platform release asset to GitHub's
+/// exact release-asset CDN host. No auth or cookies are sent.
+({String repository, String tag, String asset})? _githubReleaseAsset(Uri uri) {
   if (!_safeHttps(uri) ||
       uri.host != 'github.com' ||
       uri.port != 443 ||
@@ -152,10 +152,9 @@ bool _safeHttps(Uri uri) =>
     return null;
   }
   final repository = '${path[0].toLowerCase()}/${path[1].toLowerCase()}';
-  if (path[3] == 'latest' && path[4] == 'download') {
-    return (repository: repository, tag: null, asset: path[5]);
-  }
-  if (path[3] == 'download') {
+  if (path[3] == 'download' &&
+      RegExp(r'^(android|windows|macos)-v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$')
+          .hasMatch(path[4])) {
     return (repository: repository, tag: path[4], asset: path[5]);
   }
   return null;
@@ -168,12 +167,7 @@ String? _githubManifestRepository(Uri manifest) =>
     (_isOfficialPlatformFeed(manifest) ||
             manifest.toString() == officialManualDownloadCatalogUrl)
         ? _officialRepository
-        : _githubReleaseAsset(manifest)?.repository;
-
-String _expectedReleaseTag(Uri manifest, String platform, String version) =>
-    _isOfficialPlatformFeed(manifest) && platform != 'android'
-        ? '$platform-v$version'
-        : 'v$version';
+        : null;
 
 bool _trustedAssetUrl(Uri manifest, Uri asset) {
   if (!_safeHttps(asset)) return false;
@@ -193,13 +187,6 @@ bool canFollowAppUpdateRedirect(Uri manifest, Uri current, Uri next) {
       !_safeHttps(next) ||
       next.port != 443) {
     return false;
-  }
-  final to = _githubReleaseAsset(next);
-  if (to != null) {
-    return to.repository == from.repository &&
-        to.asset == from.asset &&
-        from.tag == null &&
-        to.tag != null;
   }
   // The actual GitHub asset URLs are expiring signed links on these exact hosts.
   // Disallow a subsequent redirect from the CDN, arbitrary githubusercontent
@@ -258,7 +245,7 @@ AppUpdateRelease? selectAppUpdateRelease(
     final url = manifest.resolve(row['url']);
     if (_githubManifestRepository(manifest) != null &&
         (_githubReleaseAsset(url)?.tag !=
-                _expectedReleaseTag(manifest, target.platform, version.name) ||
+                '${target.platform}-v${version.name}' ||
             AppReleaseVersion.fromSemanticVersion(version.name).build !=
                 version.build)) {
       throw const FormatException(
@@ -350,22 +337,43 @@ AppUpdateRelease? selectManualDesktopRelease(
   if (target.platform != 'windows' && target.platform != 'macos') return null;
   final decoded = jsonDecode(body);
   if (decoded is! Map ||
-      decoded['tag_name'] != 'latest' ||
+      decoded['tag_name'] is! String ||
+      !RegExp(r'^v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$')
+          .hasMatch(decoded['tag_name'] as String) ||
       decoded['draft'] != false ||
       decoded['prerelease'] != false ||
       decoded['body'] is! String) {
     throw const FormatException('Invalid public download catalog');
   }
   final matches =
-      RegExp(r'<!-- oksana-download-catalog-v1\r?\n(.*?)\r?\n-->', dotAll: true)
+      RegExp(r'<!-- oksana-download-catalog-v2\r?\n(.*?)\r?\n-->', dotAll: true)
           .allMatches(decoded['body'] as String)
           .toList();
   if (matches.length != 1) {
     throw const FormatException('Missing or ambiguous public catalog');
   }
   final entries = jsonDecode(matches.single[1]!);
-  if (entries is! List || entries.length > 3) {
+  if (entries is! List || entries.isEmpty || entries.length > 3) {
     throw const FormatException('Invalid public catalog');
+  }
+  final platforms = <String>{};
+  AppReleaseVersion? newest;
+  for (final entry in entries) {
+    if (entry is! Map ||
+        !const {'android', 'windows', 'macos'}.contains(entry['platform']) ||
+        !platforms.add(entry['platform'] as String) ||
+        entry['version'] is! String) {
+      throw const FormatException('Invalid public catalog platform');
+    }
+    final version =
+        AppReleaseVersion.fromSemanticVersion(entry['version'] as String);
+    if (entry['tag'] != '${entry['platform']}-v${version.name}') {
+      throw const FormatException('Invalid public catalog tag');
+    }
+    if (newest == null || version.compareTo(newest) > 0) newest = version;
+  }
+  if (decoded['tag_name'] != 'v${newest!.name}') {
+    throw const FormatException('Public catalog does not match latest version');
   }
   final rows = entries
       .where((r) => r is Map && r['platform'] == target.platform)

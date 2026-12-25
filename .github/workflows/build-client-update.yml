@@ -15,7 +15,7 @@ on:
         type: string
         required: false
       windows_mode:
-        description: Windows distribution (unsigned is manual-install only)
+        description: Windows distribution (unsigned uses application update key)
         type: choice
         options: [unsigned-manual, signed]
         default: unsigned-manual
@@ -24,7 +24,7 @@ on:
         type: boolean
         default: true
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'windows-v[0-9]+.[0-9]+.[0-9]+'] # Plain Android tags preserve old update clients; Windows tags are independent.
+    tags: ['android-v[0-9]+.[0-9]+.[0-9]+', 'windows-v[0-9]+.[0-9]+.[0-9]+'] # Common vX.Y.Z releases never trigger builds.
 
 permissions:
   contents: read
@@ -43,6 +43,7 @@ jobs:
       build: ${{ steps.version.outputs.build }}
       android_tag: ${{ steps.version.outputs.android_tag }}
       windows_tag: ${{ steps.version.outputs.windows_tag }}
+      common_tag: ${{ steps.version.outputs.common_tag }}
       manifest_url: ${{ steps.version.outputs.manifest_url }}
       windows_mode: ${{ steps.version.outputs.windows_mode }}
     steps:
@@ -66,7 +67,7 @@ jobs:
             echo 'Run release builds from main.' >&2; exit 1
           fi
           python3 scripts/release_plan.py
-          for tag in $(sed -n -e 's/^android_tag=//p' -e 's/^windows_tag=//p' "$GITHUB_OUTPUT"); do
+          for tag in $(sed -n -e 's/^android_tag=//p' -e 's/^windows_tag=//p' -e 's/^common_tag=//p' "$GITHUB_OUTPUT"); do
             if git show-ref --verify --quiet "refs/tags/$tag"; then
               [[ "$(git rev-list -n 1 "$tag")" == "$(git rev-parse HEAD)" ]] || { echo "Existing release tag $tag points to another commit; use a new version." >&2; exit 1; }
             fi
@@ -86,14 +87,15 @@ jobs:
       GH_REPO: ${{ github.repository }}
       ANDROID_TAG: ${{ needs.prepare.outputs.android_tag }}
       WINDOWS_TAG: ${{ needs.prepare.outputs.windows_tag }}
+      COMMON_TAG: ${{ needs.prepare.outputs.common_tag }}
     steps:
       - name: Reserve exact source tags
         shell: bash
         run: |
           set -euo pipefail
-          for tag in "$ANDROID_TAG" "$WINDOWS_TAG"; do
+          for tag in "$ANDROID_TAG" "$WINDOWS_TAG" "$COMMON_TAG"; do
             [[ -n "$tag" ]] || continue
-            [[ "$tag" =~ ^(windows-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ "$tag" =~ ^((android|windows)-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             if ! ref="$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object')"; then
               # The REST API creates a lightweight ref without force or a PAT.
               if ! gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null; then
@@ -122,6 +124,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-flutter
       - uses: ./.github/actions/common-flutter-tests
+      - name: Validate release planning, catalog and signing metadata
+        run: python3 -m unittest discover -s scripts/tests -q
 
   android:
     if: needs.prepare.outputs.platform == 'android' || needs.prepare.outputs.platform == 'all'
@@ -313,7 +317,7 @@ jobs:
           name: oksana-windows-signed-update
           path: build/update-distribution/oksana-vpn-windows-x64-setup.exe
           if-no-files-found: error
-      - name: Build explicit manual-only UNSIGNED Windows installer
+      - name: Build explicit UNSIGNED Windows installer
         if: needs.prepare.outputs.windows_mode == 'unsigned-manual'
         shell: pwsh
         run: |

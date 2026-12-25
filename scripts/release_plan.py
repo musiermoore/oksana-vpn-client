@@ -7,10 +7,10 @@ from release_version import release_version
 
 def release_plan(name, build, ref_type, ref_name, platform="", requested_version="", windows_mode=""):
     if ref_type == "tag":
-        platform = "windows" if ref_name.startswith("windows-v") else "android"
-        expected = f"windows-v{name}" if platform == "windows" else f"v{name}"
-        if ref_name != expected:
-            raise ValueError(f"Tag must exactly match the checked-out pubspec: {expected}")
+        platform = next((p for p in ("android", "windows")
+                         if ref_name == f"{p}-v{name}"), None)
+        if platform is None:
+            raise ValueError(f"Platform tag must match android-v{name} or windows-v{name}")
     elif ref_type == "branch" and ref_name == "main":
         platform = platform or "all"
     else:
@@ -26,10 +26,11 @@ def release_plan(name, build, ref_type, ref_name, platform="", requested_version
         "platform": platform,
         "version": name,
         "build": build,
-        "android_tag": f"v{name}" if platform in ("all", "android") else "",
+        "android_tag": f"android-v{name}" if platform in ("all", "android") else "",
         "windows_tag": f"windows-v{name}" if platform in ("all", "windows") else "",
+        "common_tag": f"v{name}",
         "windows_mode": mode,
-        "manifest_url": "https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/manifest.json",
+        "manifest_url": "https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/platforms.json",
     }
 
 

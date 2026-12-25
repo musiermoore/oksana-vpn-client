@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Maintain the public stable download index and exact-version release notes. Never upload installers or update feeds."""
+"""Publish common version pages from independently verified platform releases."""
 import argparse
 import base64
 import hashlib
@@ -11,12 +11,10 @@ import tempfile
 
 REPO = 'musiermoore/oksana-vpn-client'
 BASE = f'https://github.com/{REPO}/releases'
-MARKER = 'oksana-download-catalog-v1'
-VERSION_START = '<!-- oksana-version-downloads-v1 -->'
-VERSION_END = '<!-- /oksana-version-downloads-v1 -->'
-VERSION_DATA = 'oksana-version-downloads-data-v1'
-LEGACY_MAC_HASH = '7ef7b9712606bb38160887d38a49b43d7ae6e1610ff997a5e832d6b065e019b9'
-LEGACY_WINDOWS_HASH = 'e6a928273d1d5eab33614561b0a1abf148d9f249dd9984733d3204912892ab9b'
+MARKER = 'oksana-download-catalog-v2'
+VERSION_START = '<!-- oksana-version-downloads-v2 -->'
+VERSION_END = '<!-- /oksana-version-downloads-v2 -->'
+VERSION_DATA = 'oksana-version-downloads-data-v2'
 NAMES = {'android':'oksana-vpn-android.apk', 'windows':'oksana-vpn-windows-x64-setup.exe',
          'windows_manual':'oksana-vpn-windows-x64-UNSIGNED-bootstrap.exe', 'macos':'oksana-vpn-macos-arm64.dmg'}
 VERSION = r'(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})'
@@ -79,7 +77,7 @@ def catalog_candidates(releases, reader=read_json_asset):
     for r in releases:
         if r.get('draft') or r.get('prerelease'): continue
         tag=r['tag_name']
-        match=re.fullmatch('v'+VERSION,tag)
+        match=re.fullmatch('android-v'+VERSION,tag)
         windows=re.fullmatch('windows-v'+VERSION,tag)
         mac=re.fullmatch('macos-v'+VERSION,tag)
         if not (match or windows or mac): continue
@@ -87,14 +85,6 @@ def catalog_candidates(releases, reader=read_json_asset):
         if match:
             android=signed_candidate(r,'android',version,reader)
             if android: candidates.append(android)
-            # Exact independently reviewed legacy bootstrap/DMG, attached to combined v0.2.1.
-            if tag=='v0.2.1':
-                legacy_win=asset_metadata(r,NAMES['windows_manual'])
-                if legacy_win and legacy_win['sha256']==LEGACY_WINDOWS_HASH:
-                    candidates.append({'platform':'windows','version':version,'tag':tag,'mode':'unsigned-manual',**legacy_win})
-                legacy_mac=asset_metadata(r,NAMES['macos'])
-                if legacy_mac and legacy_mac['sha256']==LEGACY_MAC_HASH:
-                    candidates.append({'platform':'macos','version':version,'tag':tag,'mode':'macos-manual',**legacy_mac})
         if windows:
             signed=signed_candidate(r,'windows',version,reader)
             if signed: candidates.append(signed)
@@ -140,133 +130,153 @@ def download_table(rows):
     return lines
 
 
-def render(rows):
-    lines=['## Скачать Oksana VPN Client','','Всегда используйте эту страницу, чтобы выбрать последнюю доступную версию для своего устройства. Каждая платформа обновляется независимо.','',*download_table(rows)]
-    lines += ['', 'Архивы **Source code** ниже — исходный код, а не установщики. Используйте ссылки из таблицы.', '', 'Windows без подписи и macOS без нотарификации могут вызвать системное предупреждение. Не обходите предупреждение, если не доверяете источнику.', '', '### SHA-256 файлов', '']
-    for r in rows: lines.append(f"- {r['platform']} {r['version']}: `{r['sha256']}`")
-    lines += ['',f'<!-- {MARKER}',json.dumps(rows,ensure_ascii=False,separators=(',',':')),'-->','']
+def data_block(marker, rows):
+    return f'<!-- {marker}\n'+json.dumps(rows,ensure_ascii=False,separators=(',',':'))+'\n-->'
+
+
+def read_rows(body, marker):
+    matches=re.findall(r'<!-- '+re.escape(marker)+r'\r?\n(.*?)\r?\n-->',body or '',re.S)
+    if len(matches)!=1: raise ValueError('Missing or ambiguous managed release metadata')
+    rows=json.loads(matches[0])
+    if not isinstance(rows,list) or not rows or any(not isinstance(r,dict) for r in rows):
+        raise ValueError('Invalid managed release metadata')
+    return rows
+
+
+def previous_rows(body):
+    return read_rows(body, MARKER)
+
+
+def render_version_downloads(version, rows, latest_rows=None):
+    if not rows or any(r['version']!=version for r in rows):
+        raise ValueError('A version page requires matching verified platform releases')
+    lines=[VERSION_START,f'## Скачать Oksana VPN Client {version}','']
+    visible=latest_rows if latest_rows is not None else rows
+    if latest_rows is not None:
+        if max(parts(row['version']) for row in latest_rows)!=parts(version):
+            raise ValueError('Latest common version must match the newest platform release')
+        lines += ['Последние доступные версии для каждой платформы. Платформы обновляются независимо.','',*download_table(visible)]
+        if visible!=rows:
+            lines += ['',f'### Установщики версии {version}','',*download_table(rows)]
+        lines += ['', data_block(MARKER,visible)]
+    else:
+        lines += ['Установщики именно этой версии. Если для платформы эта версия ещё не выпущена, её здесь нет.','',*download_table(rows),'',f'[Все актуальные версии]({BASE}/latest).']
+    lines += ['', 'Архивы **Source code** — исходный код, а не установщики. Windows без подписи и macOS без нотарификации могут вызвать системное предупреждение.', '', '### SHA-256 файлов','']
+    for row in visible: lines.append(f"- {row['platform']} {row['version']}: `{row['sha256']}`")
+    lines += ['',data_block(VERSION_DATA,rows),VERSION_END]
     return '\n'.join(lines)
 
 
-def render_version_downloads(version, rows):
-    if not rows or not any(r['platform']=='android' for r in rows) or any(r['version']!=version for r in rows):
-        raise ValueError('A version page must contain its verified Android release and matching versions only')
-    lines=[VERSION_START,f'## Скачать Oksana VPN Client {version}','',
-           'Установщики именно этой версии. Если для платформы эта версия ещё не выпущена, её здесь нет.','',
-           *download_table(rows),'',
-           f'[Все актуальные версии для разных платформ]({BASE}/tag/latest).','',
-           'Файлы с других платформ скачиваются из их собственных релизов. Windows без подписи и macOS без нотарификации могут вызвать системное предупреждение.','',
-           '### SHA-256 файлов','']
-    for row in rows: lines.append(f"- {row['platform']}: `{row['sha256']}`")
-    lines.extend(['',f'<!-- {VERSION_DATA}',json.dumps(rows,ensure_ascii=False,separators=(',',':')),'-->',VERSION_END])
-    return '\n'.join(lines)
-
-
-def version_page_update(release, candidates):
-    """Replace only our managed block, keeping original release notes intact."""
+def version_page_update(release, candidates, latest_rows=None):
+    """Replace only our managed block, keeping any owner-authored notes intact."""
     tag=release['tag_name']
-    if not re.fullmatch('v'+VERSION,tag) or release.get('draft') or release.get('prerelease'):
-        raise ValueError('Only published stable plain-version pages can be refreshed')
+    if not re.fullmatch('v'+VERSION,tag) or release.get('prerelease') or release.get('assets'):
+        raise ValueError('Common release must be a plain version page without assets')
     version=tag[1:]
     body=(release.get('body') or '').replace('\r\n','\n')
     pattern=re.escape(VERSION_START)+r'.*?'+re.escape(VERSION_END)
     matches=list(re.finditer(pattern,body,re.S))
     if body.count(VERSION_START)!=body.count(VERSION_END) or body.count(VERSION_START)>1 or len(matches)!=body.count(VERSION_START):
         raise ValueError('Unpaired or duplicate managed version documentation markers')
-    prior=[]
-    if matches:
-        match=re.search(r'<!-- '+VERSION_DATA+r'\n(.*?)\n-->',matches[0][0],re.S)
-        if not match: raise ValueError('Managed version block has no verified metadata')
-        prior=json.loads(match[1])
-        if not isinstance(prior,list) or any(not isinstance(r,dict) or r.get('version')!=version for r in prior):
-            raise ValueError('Invalid managed version metadata')
+    prior=read_rows(matches[0][0],VERSION_DATA) if matches else []
+    if any(r.get('version')!=version for r in prior): raise ValueError('Invalid previous version metadata')
     rows=choose([r for r in candidates if r['version']==version],prior)
-    block=render_version_downloads(version,rows)
+    block=render_version_downloads(version,rows,latest_rows)
     if matches:
         body=body[:matches[0].start()]+block+body[matches[0].end():]
     else:
         body=block+'\n\n'+body if body.strip() else block+'\n'
-    title=release.get('name') or f'Oksana VPN {version}'
-    if title==f'Oksana VPN Android {version}': title=f'Oksana VPN {version}'
-    return title,body,rows
+    return f'Oksana VPN {version}',body,rows
 
 
-def asset_fingerprint(release):
-    return sorted((a['name'],a['size'],a.get('digest'),a.get('id')) for a in release.get('assets',[]))
+def tag_commit(tag):
+    ref=api(f'repos/{REPO}/git/ref/tags/{tag}')['object']
+    while ref['type']=='tag':
+        ref=api(f"repos/{REPO}/git/tags/{ref['sha']}")['object']
+    if ref['type']!='commit' or not re.fullmatch('[a-f0-9]{40}',ref['sha']):
+        raise ValueError(f'Tag does not resolve to a commit: {tag}')
+    return ref['sha']
 
 
-def refresh_version_pages(releases, candidates, pointer):
-    android_tags={r['tag'] for r in candidates if r['platform']=='android'}
-    for release in releases:
-        tag=release['tag_name']
-        if tag not in android_tags: continue
-        title,body,rows=version_page_update(release,candidates)
-        original=(release.get('body') or '').replace('\r\n','\n')
-        if body==original and title==release.get('name'): continue
+def ensure_common_tag(tag, rows):
+    # All builds sharing a new version must be built from the same source.
+    commits={tag_commit(row['tag']) for row in rows}
+    if len(commits)!=1: raise ValueError(f'Platform tags for {tag} point to different commits')
+    sha=commits.pop()
+    comparison=api(f'repos/{REPO}/compare/{sha}...main')
+    if comparison.get('status') not in ('ahead','identical'):
+        raise ValueError(f'Platform tags for {tag} must be in main history')
+    try:
+        current=tag_commit(tag)
+    except subprocess.CalledProcessError as error:
+        if b'HTTP 404' not in (error.stderr or b''): raise
+        # Normally hosted CI reserved this exact tag before builds. Local Mac
+        # releases may create it here if GitHub permits the exact commit.
+        gh('api','--method','POST',f'repos/{REPO}/git/refs','-f',f'ref=refs/tags/{tag}','-f',f'sha={sha}')
+        current=tag_commit(tag)
+    if current!=sha: raise ValueError(f'Common tag {tag} must point to the exact platform source commit')
+
+
+def page_plan(releases, candidates):
+    """Compute common pages without mutating unrelated historical releases."""
+    existing={r['tag_name']:r for r in releases if re.fullmatch('v'+VERSION,r['tag_name'])}
+    # The catalog's latest published version is authoritative even if a
+    # maintainer accidentally promoted another release in the GitHub UI.
+    prior_pages=[r for r in existing.values() if not r.get('draft') and
+                 not r.get('prerelease') and MARKER in (r.get('body') or '')]
+    prior_page=max(prior_pages,key=lambda r:parts(r['tag_name'][1:]),default=None)
+    prior=previous_rows(prior_page['body']) if prior_page else []
+    if prior and max(parts(r['version']) for r in prior)!=parts(prior_page['tag_name'][1:]):
+        raise ValueError('Previous catalog version mismatch')
+    selected=choose(candidates,prior)
+    if not selected: raise ValueError('No verified platform releases')
+    newest=max((r['version'] for r in selected),key=parts)
+    versions=sorted({r['version'] for r in candidates},key=parts,reverse=True)
+    result=[]
+    if prior_page and parts(prior_page['tag_name'][1:])>parts(newest):
+        raise ValueError('Common Latest cannot move backwards')
+    for version in versions:
+        tag=f'v{version}'
+        old=existing.get(tag)
+        managed=old is not None and VERSION_START in (old.get('body') or '')
+        if old is not None and not managed:
+            # Never overwrite a release with its own assets or foreign notes.
+            if version==newest:
+                raise ValueError(f'{tag} is already occupied by an unmanaged release; publish a new version')
+            continue
+        page=old or {'tag_name':tag,'draft':True,'prerelease':False,'assets':[],'body':''}
+        title,body,exact=version_page_update(page,candidates,selected if version==newest else None)
+        result.append((page,title,body,exact,version==newest))
+    return result,selected
+
+
+def validate_common_tags(plan):
+    for page,_,_,exact,_ in plan:
+        ensure_common_tag(page['tag_name'],exact)
+
+
+def publish_common_pages(plan, current_latest=None):
+    # The plan is newest-first: promote the new page before demoting old pages.
+    latest_tag=next(page['tag_name'] for page,_,_,_,latest in plan if latest)
+    for page,title,body,exact,latest in plan:
+        tag=page['tag_name']
+        if (page.get('id') and not page.get('draft') and page.get('name')==title and
+            (page.get('body') or '').replace('\r\n','\n')==body and
+            (tag==current_latest)==latest):
+            continue
         with tempfile.TemporaryDirectory() as temp:
             notes=Path(temp)/'notes.md'; notes.write_text(body,encoding='utf-8')
-            gh('release','edit',tag,'--repo',REPO,'--title',title,'--notes-file',str(notes),
-               '--latest' if tag==pointer[0] else '--latest=false')
+            if not page.get('id'):
+                gh('release','create',tag,'--repo',REPO,'--verify-tag','--draft','--latest=false','--title',title,'--notes-file',str(notes))
+            gh('release','edit',tag,'--repo',REPO,'--title',title,'--notes-file',str(notes),'--draft=false','--latest' if latest else '--latest=false')
         after=api(f'repos/{REPO}/releases/tags/{tag}')
-        if (after.get('draft') or after.get('prerelease') or after['tag_name']!=tag or
-            (after.get('body') or '').replace('\r\n','\n')!=body or
-            after.get('name')!=title or asset_fingerprint(after)!=asset_fingerprint(release)):
-            raise ValueError(f'Version page or unchanged asset verification failed: {tag}')
-        if legacy_pointer()!=pointer:
-            raise ValueError('Updating a version page changed the Android update pointer')
-        print(f'Updated {BASE}/tag/{tag}: '+', '.join(r['platform'] for r in rows))
-
-
-def previous_rows(body):
-    m=re.search(r'<!-- '+MARKER+r'\r?\n(.*?)\r?\n-->',body or '',re.S)
-    if not m: raise ValueError('Existing latest release is not a managed download catalog; refusing to overwrite')
-    rows=json.loads(m[1]);
-    if not isinstance(rows,list): raise ValueError('Invalid existing catalog')
-    return rows
-
-
-def legacy_pointer():
-    release=api(f'repos/{REPO}/releases/latest')
-    if release.get('draft') or release.get('prerelease') or not re.fullmatch('v'+VERSION,release['tag_name']):
-        raise ValueError('GitHub Latest must remain a stable plain Android tag')
-    manifest=asset_metadata(release,'manifest.json')
-    if not manifest or not signed_candidate(release,'android',release['tag_name'][1:],read_json_asset):
-        raise ValueError('Legacy Android Latest manifest unavailable or invalid')
-    return release['tag_name'],manifest['sha256']
-
-
-def recovery_android_candidate(index, releases, reader=read_json_asset):
-    """Recover only a promoted managed index, never an arbitrary Latest release."""
-    if (index.get('tag_name') != 'latest' or index.get('draft') or
-        index.get('prerelease') or index.get('assets')):
-        raise ValueError('Refusing to repair an unrecognized Latest release')
-    prior = [r for r in previous_rows(index.get('body')) if r['platform']=='android']
-    if len(prior) != 1:
-        raise ValueError('Managed download index must contain a verified Android entry')
-    candidates = []
-    for release in releases:
-        if release.get('draft') or release.get('prerelease'): continue
-        if not re.fullmatch('v'+VERSION, release['tag_name']): continue
-        row = signed_candidate(release, 'android', release['tag_name'][1:], reader)
-        if row: candidates.append(row)
-    rows = choose(candidates, prior)
-    if len(rows) != 1:
-        raise ValueError('No verified Android release to restore')
-    return rows[0]
-
-
-def repair_legacy_pointer():
-    release = api(f'repos/{REPO}/releases/latest')
-    if release.get('tag_name') != 'latest':
-        return legacy_pointer()
-    releases = [r for page in api(f'repos/{REPO}/releases?per_page=100','--paginate','--slurp') for r in page]
-    candidate = recovery_android_candidate(release, releases)
-    gh('release','edit',candidate['tag'],'--repo',REPO,'--latest')
-    pointer = legacy_pointer()
-    if pointer[0] != candidate['tag']:
-        raise ValueError('Failed to restore the verified Android Latest release')
-    print(f'Restored Android Latest: {pointer[0]}')
-    return pointer
+        if (after.get('draft') or after.get('prerelease') or after.get('assets') or after['tag_name']!=tag or
+            (after.get('body') or '').replace('\r\n','\n')!=body or after.get('name')!=title):
+            raise ValueError(f'Common page verification failed: {tag}')
+        if latest: current_latest=tag
+        print(f'Published {BASE}/tag/{tag}: '+', '.join(r['platform'] for r in exact))
+    if api(f'repos/{REPO}/releases/latest')['tag_name']!=latest_tag:
+        raise ValueError('GitHub Latest did not resolve to the newest common version')
 
 
 def refresh_macos_appcast(releases, selected):
@@ -316,36 +326,24 @@ def refresh_macos_appcast(releases, selected):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--apply',action='store_true',help='Create or edit public download page')
-    p.add_argument('--repair-legacy-pointer',action='store_true',help='Restore verified Android Latest if the managed index was promoted')
+    p.add_argument('--apply',action='store_true',help='Create or edit common version release pages')
     args=p.parse_args()
-    if args.repair_legacy_pointer:
-        repair_legacy_pointer()
-        return
-    pointer=repair_legacy_pointer() if args.apply else legacy_pointer()
     releases=[r for page in api(f'repos/{REPO}/releases?per_page=100','--paginate','--slurp') for r in page]
-    existing=next((r for r in releases if r['tag_name']=='latest'),None)
-    if existing and existing.get('assets'): raise ValueError('Managed catalog may not contain installer assets')
-    prior=previous_rows(existing['body']) if existing else []
+    try:
+        latest=api(f'repos/{REPO}/releases/latest')
+    except subprocess.CalledProcessError as error:
+        if b'HTTP 404' not in (error.stderr or b''): raise
+        latest=None
     candidates=catalog_candidates(releases)
-    rows=choose(candidates,prior)
-    if not rows or 'android' not in {r['platform'] for r in rows}: raise ValueError('Catalog has no verified Android release')
-    body=render(rows)
+    plan,rows=page_plan(releases,candidates)
     if not args.apply:
-        print(body); return
-    with tempfile.TemporaryDirectory() as temp:
-        notes=Path(temp)/'notes.md'; notes.write_text(body,encoding='utf-8')
-        if not existing:
-            head=api(f'repos/{REPO}/git/ref/heads/main')['object']['sha']
-            gh('release','create','latest','--repo',REPO,'--target',head,'--title','Latest downloads','--notes-file',str(notes),'--draft','--latest=false')
-        # Never elect this index as GitHub's Latest; legacy Android must retain its manifest.
-        gh('release','edit','latest','--repo',REPO,'--title','Latest downloads','--notes-file',str(notes),'--draft=false','--latest=false')
-    page=api(f'repos/{REPO}/releases/tags/latest')
-    if page.get('draft') or page.get('assets') or previous_rows(page['body'])!=rows or repair_legacy_pointer()!=pointer:
-        raise ValueError('Catalog publication or unchanged legacy Latest verification failed')
-    refresh_version_pages(releases,candidates,pointer)
+        for page,_,body,_,is_latest in plan:
+            if is_latest: print(page['tag_name'],body)
+        return
+    validate_common_tags(plan)
     refresh_macos_appcast(releases,rows)
-    print(f'Published {BASE}/tag/latest; GitHub Latest preserved: {pointer[0]}')
+    publish_common_pages(plan, latest['tag_name'] if latest else None)
+    print(f'Latest downloads: {BASE}/latest')
     print('Linked:', ', '.join(f"{r['platform']} {r['version']} ({r['mode']})" for r in rows))
 
 

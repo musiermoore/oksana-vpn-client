@@ -14,7 +14,7 @@ spec.loader.exec_module(feed)
 
 class PlatformFeedTest(unittest.TestCase):
     def setUp(self):
-        self.seed = json.loads((SCRIPTS / 'update-feed-seed.json').read_text())
+        self.empty = {'schema':1,'releases':[]}
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
@@ -24,20 +24,22 @@ class PlatformFeedTest(unittest.TestCase):
         path.write_bytes(data)
         return feed.make_entry(platform, version, path)
 
-    def test_seed_keeps_existing_android_when_windows_releases_first(self):
-        old = self.seed['releases'][0]
+    def test_windows_can_release_first_and_android_is_added_independently(self):
+        old = self.entry('android','0.2.1')
         win = self.entry('windows','0.2.2')
-        merged = feed.merge(self.seed, win)
+        first = feed.merge(self.empty, win)
+        self.assertEqual(first['releases'], [win])
+        merged = feed.merge(first, old)
         self.assertEqual(merged['releases'], [old,win])
         self.assertTrue(win['url'].endswith('/windows-v0.2.2/oksana-vpn-windows-x64-setup.exe'))
 
-    def test_independent_monotonic_versions_and_legacy_android_url(self):
+    def test_independent_monotonic_versions_and_prefixed_android_url(self):
         win = self.entry('windows','0.4.0')
-        merged = feed.merge(self.seed, win)
+        merged = feed.merge(self.empty, win)
         android = self.entry('android','0.2.2')
         merged = feed.merge(merged, android)
         self.assertEqual(merged['releases'], [android,win])
-        self.assertTrue(android['url'].endswith('/v0.2.2/oksana-vpn-android.apk'))
+        self.assertTrue(android['url'].endswith('/android-v0.2.2/oksana-vpn-android.apk'))
         self.assertEqual(android['build'], 2003)
         self.assertEqual(feed.merge(merged, android), merged)
         with self.assertRaises(ValueError):
@@ -57,10 +59,10 @@ class PlatformFeedTest(unittest.TestCase):
         signed = self.entry('windows','0.2.2')
         for url in (signed['url'].replace('windows-v','v'), signed['url'].replace('oksana-vpn-client','other'), signed['url']+'?foo=1', signed['url'].replace('windows-v0.2.2','windows-v0.2.3')):
             with self.assertRaises(ValueError):
-                feed.merge(self.seed,{**signed,'url':url})
+                feed.merge(self.empty,{**signed,'url':url})
 
     def test_corrupted_previous_feed_fails_closed(self):
-        existing = self.seed['releases'][0]
+        existing = self.entry('android','0.2.1')
         with self.assertRaises(ValueError):
             feed.merge({'schema':1,'releases':[existing,existing]},self.entry('windows','0.2.2'))
         with self.assertRaises(ValueError):

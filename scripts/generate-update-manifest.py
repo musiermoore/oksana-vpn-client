@@ -14,6 +14,9 @@ FORMATS = {"android": ("apk", {"universal", "arm64-v8a", "armeabi-v7a", "x86_64"
            "macos": ("dmg", {"arm64"})}
 SUFFIXES = {"apk": ".apk", "installer-exe": ".exe", "dmg": ".dmg"}
 LIMIT = 600 * 1024 * 1024
+OFFICIAL_REPO = 'musiermoore/oksana-vpn-client'
+OFFICIAL_FEED = f'https://raw.githubusercontent.com/{OFFICIAL_REPO}/update-feed/platforms.json'
+OFFICIAL_NAMES = {'android': 'oksana-vpn-android.apk', 'windows': 'oksana-vpn-windows-x64-setup.exe'}
 
 
 def origin(value):
@@ -32,10 +35,8 @@ def github_asset(value):
             x in ('.', '..') or not re.fullmatch(r'[A-Za-z0-9._+\-]+', x) for x in parts):
         return None
     repository = '/'.join(parts[:2]).lower()
-    if parts[3:5] == ['latest', 'download']:
-        return repository, None
     if parts[3] == 'download':
-        return repository, parts[4]
+        return repository, parts[4], parts[5]
     return None
 
 
@@ -50,7 +51,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     manifest_origin = origin(args.manifest_url)
-    github_manifest = github_asset(args.manifest_url)
+    official = args.manifest_url == OFFICIAL_FEED
     name, build = release_version(args.pubspec)
     if len(args.notes) > 2000:
         raise ValueError("Release notes must be at most 2000 characters")
@@ -63,10 +64,12 @@ def main():
             raise ValueError(f"Duplicate release asset: {platform}/{arch}")
         seen.add((platform, arch))
         asset_url = urljoin(args.manifest_url, url)
-        if origin(asset_url) != manifest_origin:
+        if official:
+            origin(asset_url)
+            if platform not in OFFICIAL_NAMES or github_asset(asset_url) != (OFFICIAL_REPO, f'{platform}-v{name}', OFFICIAL_NAMES[platform]):
+                raise ValueError("GitHub release asset must target the official repo, platform tag and filename")
+        elif origin(asset_url) != manifest_origin:
             raise ValueError("Artifact URL must be on the exact manifest HTTPS origin")
-        if github_manifest is not None and github_asset(asset_url) != (github_manifest[0], f'v{name}'):
-            raise ValueError("GitHub release asset must target the same repo and full version tag")
         path = Path(filename)
         if path.suffix.lower() != SUFFIXES[kind] or not path.is_file():
             raise ValueError(f"Wrong file type or missing artifact: {path}")

@@ -4,7 +4,7 @@ Oksana VPN Client — VPN и прокси-клиент для Android, Windows �
 
 ## Скачать
 
-[**Актуальные версии**](https://github.com/musiermoore/oksana-vpn-client/releases/tag/latest)
+[**Актуальные версии**](https://github.com/musiermoore/oksana-vpn-client/releases/latest)
 
 - Android 8 и новее (ARM64, ARM32, x86_64).
 - Windows x64.
