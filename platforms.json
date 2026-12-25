@@ -4,12 +4,12 @@
     {
       "platform": "android",
       "arch": "universal",
-      "version": "0.3.0",
-      "build": 3001,
+      "version": "0.3.1",
+      "build": 3002,
       "format": "apk",
-      "url": "https://github.com/musiermoore/oksana-vpn-client/releases/download/android-v0.3.0/oksana-vpn-android.apk",
-      "size": 164674075,
-      "sha256": "b4d41d4587a5a35f8ede37aab585f33a4a86d2d55cce1b3e74f9786bc44649fb",
+      "url": "https://github.com/musiermoore/oksana-vpn-client/releases/download/android-v0.3.1/oksana-vpn-android.apk",
+      "size": 164772575,
+      "sha256": "dac50c61ef678e087297cc7e7b282d7f54c16af0237ec06dceaa38889f510671",
       "notes": ""
     }
   ]
