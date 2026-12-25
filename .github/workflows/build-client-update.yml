@@ -20,7 +20,7 @@ on:
         options: [unsigned-manual, signed]
         default: unsigned-manual
       publish:
-        description: Publish selected platforms and create their version tags
+        description: Reserve version tags, build and publish selected platforms
         type: boolean
         default: true
   push:
@@ -72,12 +72,60 @@ jobs:
             fi
           done
 
+  reserve-tags:
+    # The standard token can create a tag for the current main commit, but
+    # GitHub may reject an older commit after workflow files change on main.
+    # Reserve immutable source tags BEFORE any lengthy builds; never move one.
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish == true)
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ANDROID_TAG: ${{ needs.prepare.outputs.android_tag }}
+      WINDOWS_TAG: ${{ needs.prepare.outputs.windows_tag }}
+    steps:
+      - name: Reserve exact source tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tag in "$ANDROID_TAG" "$WINDOWS_TAG"; do
+            [[ -n "$tag" ]] || continue
+            [[ "$tag" =~ ^(windows-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            if ! ref="$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object')"; then
+              # The REST API creates a lightweight ref without force or a PAT.
+              if ! gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null; then
+                echo "Could not reserve $tag for $GITHUB_SHA. If main's workflow files changed, create that exact tag manually or dispatch again from current main." >&2
+                exit 1
+              fi
+              ref="$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object')"
+            fi
+            kind="$(jq -r .type <<<"$ref")"
+            sha="$(jq -r .sha <<<"$ref")"
+            while [[ "$kind" == tag ]]; do
+              ref="$(gh api "repos/$GH_REPO/git/tags/$sha" --jq '.object')"
+              kind="$(jq -r .type <<<"$ref")"
+              sha="$(jq -r .sha <<<"$ref")"
+            done
+            [[ "$kind" == commit && "$sha" == "$GITHUB_SHA" ]] || { echo "Tag $tag points to a different commit." >&2; exit 1; }
+          done
+
+  common-tests:
+    if: always() && !cancelled() && needs.prepare.result == 'success' && (needs.reserve-tags.result == 'success' || (needs.reserve-tags.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.publish == false))
+    needs: [prepare, reserve-tags]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-flutter
       - uses: ./.github/actions/common-flutter-tests
 
   android:
     if: needs.prepare.outputs.platform == 'android' || needs.prepare.outputs.platform == 'all'
-    needs: prepare
+    needs: [prepare, common-tests]
     runs-on: ubuntu-latest
     env:
       UPDATE_MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
@@ -130,7 +178,7 @@ jobs:
 
   windows:
     if: needs.prepare.outputs.platform == 'windows' || needs.prepare.outputs.platform == 'all'
-    needs: prepare
+    needs: [prepare, common-tests]
     runs-on: windows-2022
     permissions:
       actions: read
@@ -283,8 +331,8 @@ jobs:
   publish:
     # With all selected, wait for BOTH verified installers. The single publisher
     # serializes repository writes and is safe to rerun with the original artifacts.
-    if: always() && !cancelled() && needs.prepare.result == 'success' && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) && ((needs.prepare.outputs.platform == 'all' && needs.android.result == 'success' && needs.windows.result == 'success') || (needs.prepare.outputs.platform == 'android' && needs.android.result == 'success' && needs.windows.result == 'skipped') || (needs.prepare.outputs.platform == 'windows' && needs.windows.result == 'success' && needs.android.result == 'skipped'))
-    needs: [prepare, android, windows]
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.reserve-tags.result == 'success' && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) && ((needs.prepare.outputs.platform == 'all' && needs.android.result == 'success' && needs.windows.result == 'success') || (needs.prepare.outputs.platform == 'android' && needs.android.result == 'success' && needs.windows.result == 'skipped') || (needs.prepare.outputs.platform == 'windows' && needs.windows.result == 'success' && needs.android.result == 'skipped'))
+    needs: [prepare, reserve-tags, android, windows]
     runs-on: ubuntu-latest
     concurrency:
       group: oksana-update-feed-publication

@@ -37,7 +37,7 @@ remote_tag_commit() {
   printf '%s' "${peeled:-$direct}"
 }
 existing_tag="$(remote_tag_commit)"
-[[ -z "$existing_tag" || "$existing_tag" == "$GITHUB_SHA" ]] || { echo 'Remote tag points to another source commit.' >&2; exit 1; }
+[[ "$existing_tag" == "$GITHUB_SHA" ]] || { echo "Expected reserved tag $TAG at $GITHUB_SHA. Do not create or move tags during publication." >&2; exit 1; }
 [[ "$(find "$assets_dir" -maxdepth 1 -type f | wc -l | tr -d ' ')" == 1 ]]
 [[ -f "$assets_dir/$artifact" ]]
 tmp="$(mktemp -d)"
@@ -90,12 +90,6 @@ fi
 if gh release view "$TAG" --json isDraft,isPrerelease,assets,tagName > "$tmp/remote-release.json" 2>/dev/null; then
   echo 'Existing release: verify exact asset bytes before safe resume.'
 else
-  # Draft releases need not create a Git ref until publication. Create the
-  # immutable lightweight tag explicitly after artifact and version checks.
-  if [[ -z "$(remote_tag_commit)" ]]; then
-    git push origin "$GITHUB_SHA:refs/tags/$TAG"
-  fi
-  [[ "$(remote_tag_commit)" == "$GITHUB_SHA" ]] || { echo 'Release tag points to another source commit.' >&2; exit 1; }
   args=("$TAG" --verify-tag --title "$title" --draft)
   printf '%s\n' "$notes" > "$tmp/notes.md"
   changelog="docs/releases/$version-$PLATFORM.md"
