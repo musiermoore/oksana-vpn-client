@@ -9,7 +9,7 @@ One source repository, one semantic version (`app/pubspec.yaml`), independently 
 | `macos-vX.Y.Z` | ARM64 DMG, local descriptor and signed Sparkle appcast | No |
 | `vX.Y.Z` | Common page linking the verified platform installers; no uploaded assets | Yes, for the highest published version |
 
-Share [Latest downloads](https://github.com/musiermoore/oksana-vpn-client/releases/latest). The common Latest page always lists the newest available installer for each platform, even if versions differ. For example, Android `1.2.3`, Windows `1.2.4`, and macOS `1.2.2` appear on `v1.2.4`; its exact-version section identifies the installers belonging to `1.2.4`. Older common pages list only their own version. No static `latest` tag, Android-only Latest, or legacy seed/redirect logic is necessary. Past beta releases and tags are not rewritten; users of older clients may need to install the new version manually once.
+Share [Latest downloads](https://github.com/musiermoore/oksana-vpn-client/releases/latest). The common Latest page lists the newest available installer for each platform in a single table, even if versions differ. For example, Android `1.2.3`, Windows `1.2.4`, and macOS `1.2.2` appear on `v1.2.4`. Older common pages list only their own version. No static `latest` tag, Android-only Latest, or legacy seed/redirect logic is necessary. Past beta releases and tags are not rewritten; users of older clients may need to install the new version manually once.
 
 ## Build and publish
 

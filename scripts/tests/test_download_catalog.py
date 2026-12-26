@@ -38,6 +38,8 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual([(r['platform'],r['version']) for r in rows],[('android','0.2.2'),('windows','0.2.3'),('macos','0.2.1')])
         self.assertEqual([(page['tag_name'],latest) for page,_,_,_,latest in plan],[('v0.2.3',True),('v0.2.2',False),('v0.2.1',False)])
         self.assertEqual(catalog.previous_rows(plan[0][2]),rows)
+        self.assertEqual(plan[0][2].count('| Платформа |'),1)
+        self.assertEqual(catalog.read_rows(plan[0][2],catalog.VERSION_DATA),[rows[1]])
         self.assertNotIn('windows-v0.2.3',plan[1][2])
         new=release('android-v0.2.4',catalog.NAMES['android'],'d'*64)
         previous=common('v0.2.3',plan[0][2])

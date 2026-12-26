@@ -156,8 +156,6 @@ def render_version_downloads(version, rows, latest_rows=None):
         if max(parts(row['version']) for row in latest_rows)!=parts(version):
             raise ValueError('Latest common version must match the newest platform release')
         lines += ['Последние доступные версии для каждой платформы. Платформы обновляются независимо.','',*download_table(visible)]
-        if visible!=rows:
-            lines += ['',f'### Установщики версии {version}','',*download_table(rows)]
         lines += ['', data_block(MARKER,visible)]
     else:
         lines += ['Установщики именно этой версии. Если для платформы эта версия ещё не выпущена, её здесь нет.','',*download_table(rows),'',f'[Все актуальные версии]({BASE}/latest).']
