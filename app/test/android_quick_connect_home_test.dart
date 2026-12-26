@@ -10,6 +10,7 @@ import 'package:oksana_vpn_desktop/models/subscription_profile.dart';
 import 'package:oksana_vpn_desktop/screens/settings_screen.dart';
 import 'package:oksana_vpn_desktop/screens/vpn_home_screen.dart';
 import 'package:oksana_vpn_desktop/services/app_settings_store.dart';
+import 'package:oksana_vpn_desktop/services/server_menu.dart';
 import 'package:oksana_vpn_desktop/vpn/android_vpn_runtime.dart';
 import 'package:oksana_vpn_desktop/vpn/vpn_runtime.dart';
 import 'free_subscription_test.dart' show DelayedFreeApi, FakeSubscriptionStore;
@@ -56,13 +57,21 @@ void main() {
         {'tag': 'direct', 'protocol': 'freedom'},
       ],
     });
+    final menu = ServerMenu(null, const ServerMenuStore());
+    await menu.restore();
+    menu.select('oksana', profile);
+    await tester.pump();
+    final preliminary = SubscriptionProfile(index: 2, configuration: {
+      ...profile.configuration,
+      'remarks': 'Temporary default'
+    });
     final expires =
         DateTime.now().add(const Duration(hours: 2)).millisecondsSinceEpoch ~/
             1000;
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.light,
       home: VpnHomeScreen(
-        profiles: const [profile],
+        profiles: [preliminary, profile],
         primaryMetadata: SubscriptionMetadata(expiresAt: expires),
         accountName: '',
         themeMode: ThemeMode.light,
@@ -73,7 +82,12 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    final ready = calls.where((c) => c.method == 'prepareQuickConnect').last;
+    final prepared = calls.where((c) => c.method == 'prepareQuickConnect');
+    expect(prepared, isNotEmpty);
+    for (final call in prepared) {
+      expect(call.arguments['profileName'], profile.name);
+    }
+    final ready = prepared.last;
     final id = ready.arguments['quickConnectId'] as String;
     expect(ready.arguments['expiresAt'], expires * 1000);
     expect(ready.arguments['tun'], isTrue);

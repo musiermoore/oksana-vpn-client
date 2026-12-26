@@ -21,7 +21,59 @@ const windowsUpgradeInstallerArguments = <String>[
   '/NORESTARTAPPLICATIONS',
 ];
 
+/// Windows PowerShell 5.1 must not inherit PowerShell 7 or user-installed
+/// module paths. In particular, Get-AuthenticodeSignature can otherwise
+/// resolve to an incompatible Microsoft.PowerShell.Security module.
+String windowsUpdatePowerShell(String windowsRoot) =>
+    '$windowsRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+
+Map<String, String> windowsUpdatePowerShellEnvironment(
+        String windowsRoot, Map<String, String> values) =>
+    {
+      for (final entry in values.entries)
+        if (entry.key.toLowerCase() != 'psmodulepath') entry.key: entry.value,
+      'PSModulePath':
+          '$windowsRoot\\System32\\WindowsPowerShell\\v1.0\\Modules',
+    };
+
 const _handoffChannel = MethodChannel('oksanavpn/quick_actions');
+
+/// Separate from ordinary VPN disconnect: release the idle elevated helper
+/// before replacing its executable. Older helpers fail closed.
+Future<bool> releaseIdleWindowsUpdateHelper({
+  MethodChannel channel = const MethodChannel('oksanavpn/vpn_runtime'),
+}) async {
+  try {
+    final reply = await channel.invokeMapMethod<String, Object?>(
+        'request', {'command': 'exit'}).timeout(const Duration(seconds: 45));
+    return reply?['ok'] == true &&
+        reply?['state'] == 'disconnected' &&
+        reply?['helperAbsent'] == true;
+  } on PlatformException {
+    return false;
+  } on MissingPluginException {
+    return false;
+  } on TimeoutException {
+    return false;
+  }
+}
+
+Future<bool> waitForWindowsUpdateCoordinator(File status,
+    {Duration timeout = const Duration(seconds: 30),
+    Duration interval = const Duration(milliseconds: 100)}) async {
+  final elapsed = Stopwatch()..start();
+  do {
+    try {
+      final value = (await status.readAsString()).trim();
+      if (value == 'ready') return true;
+      if (value == 'failed') return false;
+    } on FileSystemException {
+      // The detached process has not created its status file yet.
+    }
+    await Future<void>.delayed(interval);
+  } while (elapsed.elapsed < timeout);
+  return false;
+}
 
 /// True only while a deliberate verified handoff is waiting for normal quit.
 /// The application must not accept a quick-connect action during this window.
@@ -35,7 +87,7 @@ String _encodedPowerShell(String code) => base64Encode([
 /// helpers. It waits for the current process, verifies the same signed file
 /// again, runs Inno's per-user upgrade and restarts only after version checks.
 Future<void> handoffWindowsUpgrade({
-  required String powershell,
+  required String windowsRoot,
   required File installer,
   required String expectedHash,
   required String signerPins,
@@ -55,10 +107,11 @@ Future<void> handoffWindowsUpgrade({
   }
   if (windowsUpdateHandoffActive) throw StateError('Update already running');
   final cancel = File.fromUri(installer.parent.uri.resolve('handoff-cancel'));
+  final status = File.fromUri(installer.parent.uri.resolve('handoff-status'));
   windowsUpdateHandoffActive = true;
   try {
     await Process.start(
-      powershell,
+      windowsUpdatePowerShell(windowsRoot),
       [
         '-NoProfile',
         '-NonInteractive',
@@ -68,7 +121,7 @@ Future<void> handoffWindowsUpgrade({
         _encodedPowerShell(_coordinator)
       ],
       mode: ProcessStartMode.detached,
-      environment: {
+      environment: windowsUpdatePowerShellEnvironment(windowsRoot, {
         'OKSANA_UPGRADE_PID': '$pid',
         'OKSANA_UPGRADE_APP': Platform.resolvedExecutable,
         'OKSANA_UPGRADE_INSTALLER': installer.path,
@@ -78,9 +131,13 @@ Future<void> handoffWindowsUpgrade({
             publisherSignatureVerified ? 'ed25519' : 'authenticode',
         'OKSANA_UPGRADE_VERSION': expectedVersion,
         'OKSANA_UPGRADE_CANCEL': cancel.path,
+        'OKSANA_UPGRADE_STATUS': status.path,
         'OKSANA_UPGRADE_ARGS': windowsUpgradeInstallerArguments.join(' '),
-      },
+      }),
     );
+    if (!await waitForWindowsUpdateCoordinator(status)) {
+      throw StateError('Windows update coordinator was not ready');
+    }
     final closing = await _handoffChannel.invokeMethod<bool>('closeForUpdate');
     if (closing != true) throw StateError('App did not accept close request');
     // If Windows cancels the normal WM_CLOSE, the app may remain alive.
@@ -111,6 +168,8 @@ $ErrorActionPreference = 'Stop'
 $app = $env:OKSANA_UPGRADE_APP
 $installer = $env:OKSANA_UPGRADE_INSTALLER
 $cancel = $env:OKSANA_UPGRADE_CANCEL
+$status = $env:OKSANA_UPGRADE_STATUS
+$ready = $false
 $expectedVersion = $env:OKSANA_UPGRADE_VERSION
 $oldHash = $null
 $started = $false
@@ -134,12 +193,23 @@ function Confirm-Registration {
 try {
   Confirm-Registration
   $oldHash = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
-  $parent = Get-Process -Id ([int]$env:OKSANA_UPGRADE_PID) -ErrorAction SilentlyContinue
-  if ($null -ne $parent) {
-    if ($parent.Path -ine $app) { throw 'Original process identity changed.' }
-    if (-not $parent.WaitForExit(45000)) { throw 'Application did not close in time. No update was installed.' }
+  $parent = Get-Process -Id ([int]$env:OKSANA_UPGRADE_PID) -ErrorAction Stop
+  if ($parent.Path -ine $app) { throw 'Original process identity changed.' }
+  # Keep the real process handle open; Get-Process alone loses ExitCode after exit.
+  $null = $parent.Handle
+  # Check that the detached process is functional before asking the UI to quit.
+  if (@(Find-Process 'oksana_vpn_privileged_helper').Count -gt 0) { throw 'VPN helper is still running.' }
+  foreach ($proxy in @(Find-Process 'xray')) {
+    if (-not $proxy.Path -or (Split-Path -Parent $proxy.Path) -ieq (Split-Path -Parent $app)) { throw 'VPN process is running or its state cannot be verified.' }
   }
+  if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ine $env:OKSANA_UPGRADE_HASH) { throw 'Update checksum changed.' }
+  Get-Command Get-AuthenticodeSignature -ErrorAction Stop | Out-Null
+  if (Test-Path -LiteralPath $cancel) { exit 1 }
+  Set-Content -LiteralPath $status -Value 'ready' -Encoding ASCII
+  $ready = $true
+  if (-not $parent.WaitForExit(45000)) { throw 'Application did not close in time. No update was installed.' }
   $closed = $true
+  if ($parent.ExitCode -ne 0) { throw 'Application did not close normally. No update was installed.' }
   if (Test-Path -LiteralPath $cancel) { exit 1 }
   # Refuse to replace an executable while a second instance may still be using it.
   if (@(Find-Process 'oksana_vpn_desktop').Count -gt 0) {
@@ -187,6 +257,11 @@ try {
   Start-Process -FilePath $app -WorkingDirectory (Split-Path -Parent $app)
   Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
 } catch {
+  if (-not $ready) {
+    # Flutter is still open; report preflight failure through its own dialog.
+    try { Set-Content -LiteralPath $status -Value 'failed' -Encoding ASCII } catch {}
+    exit 1
+  }
   # If we did not start the installer, the original app is still intact; reopen
   # only after the parent exited and the old executable hash remains unchanged.
   if ($closed -and -not $started -and $oldHash -and (Test-Path -LiteralPath $app) -and

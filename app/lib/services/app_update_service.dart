@@ -1012,7 +1012,7 @@ class AppUpdateService {
           }
           // Pass the path via environment, not via a PowerShell command string.
           final signature = await Process.run(
-              '$windowsRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+              windowsUpdatePowerShell(windowsRoot),
               [
                 '-NoProfile',
                 '-NonInteractive',
@@ -1049,12 +1049,12 @@ try {
 } | ConvertTo-Json -Compress
 '''
               ],
-              environment: {
+              environment: windowsUpdatePowerShellEnvironment(windowsRoot, {
                 'OKSANA_UPDATE_FILE': file.path,
                 'OKSANA_UPDATE_TRUST':
                     publisherVerified ? 'ed25519' : 'authenticode',
                 'OKSANA_CURRENT_EXE': Platform.resolvedExecutable
-              });
+              }));
           Object? metadata;
           if (signature.exitCode == 0) {
             try {
@@ -1077,9 +1077,18 @@ try {
             _requireInstallAllowed();
           }
           if (isWindowsInPlaceUpgrade(metadata)) {
+            // A stopped TUN may still have an elevated idle helper holding
+            // the installed executable open. Do not close the UI until the
+            // helper has explicitly exited and its absence is confirmed.
+            _requireInstallAllowed();
+            if (!await releaseIdleWindowsUpdateHelper()) {
+              throw const AppUpdateException(
+                  'Не удалось завершить службу VPN для обновления. '
+                  'Перезагрузите Windows и повторите обновление до подключения VPN.');
+            }
+            _requireInstallAllowed();
             await handoffWindowsUpgrade(
-              powershell:
-                  '$windowsRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+              windowsRoot: windowsRoot,
               installer: file,
               expectedHash: release.sha256Digest,
               signerPins: _windowsSignerSha256,
@@ -1090,16 +1099,15 @@ try {
             // Portable or unknown registration: use normal initial installation.
             if (publisherVerified) {
               final opened = await Process.run(
-                  '$windowsRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+                  windowsUpdatePowerShell(windowsRoot),
                   [
                     '-NoProfile',
                     '-NonInteractive',
                     '-Command',
                     r'Start-Process -FilePath $env:OKSANA_UPDATE_FILE'
                   ],
-                  environment: {
-                    'OKSANA_UPDATE_FILE': file.path
-                  });
+                  environment: windowsUpdatePowerShellEnvironment(
+                      windowsRoot, {'OKSANA_UPDATE_FILE': file.path}));
               if (opened.exitCode != 0) {
                 throw const AppUpdateException(
                     'Не удалось открыть установщик Windows.');

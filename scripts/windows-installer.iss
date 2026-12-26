@@ -39,3 +39,23 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Run]
 Filename: "{app}\oksana_vpn_desktop.exe"; Description: "Launch Oksana VPN"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  OwnerKey = 'Software\Oksana VPN\Startup';
+  ValueName = 'Oksana VPN';
+var
+  Expected, Registered, Owner: String;
+begin
+  if Step <> usPostUninstall then Exit;
+  Expected := '"' + ExpandConstant('{app}\oksana_vpn_desktop.exe') + '"';
+  if RegQueryStringValue(HKCU, OwnerKey, ValueName, Owner) and
+     (Owner = Expected) then begin
+    if RegQueryStringValue(HKCU, RunKey, ValueName, Registered) and
+       (Registered = Expected) then
+      RegDeleteValue(HKCU, RunKey, ValueName);
+    RegDeleteValue(HKCU, OwnerKey, ValueName);
+  end;
+end;

@@ -11,6 +11,8 @@ import '../models/vpn_routing_settings.dart';
 import '../vpn/vpn_runtime.dart';
 import '../services/xray_core_version_service.dart';
 import '../widgets/settings_action_card.dart';
+import '../widgets/startup_tile.dart';
+import '../services/app_startup.dart';
 import '../widgets/app_update_checker.dart';
 import '../widgets/settings_subpage_app_bar.dart';
 import 'application_routing_screen.dart';
@@ -42,6 +44,7 @@ class SettingsScreen extends StatefulWidget {
     required this.currentLocalSocksAuthSettings,
     required this.onLocalSocksAuthSettingsChanged,
     this.onManageSubscriptions,
+    this.startup = const AppStartup(),
     this.onOpenProfile,
     this.coreVersionReader,
     this.connectionPolicy = const ConnectionPolicy(),
@@ -50,6 +53,7 @@ class SettingsScreen extends StatefulWidget {
     this.onHttpPingTargetChanged,
   });
 
+  final AppStartup startup;
   final VpnMode vpnMode;
   final VpnMode Function() currentVpnMode;
   final bool Function()? hasPendingConnectionSettings;
@@ -658,6 +662,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onTap: widget.onManageSubscriptions,
                     ),
                   ),
+                  if (widget.startup.supported) ...[
+                    const SizedBox(height: 8),
+                    StartupTile(service: widget.startup),
+                  ],
                   const SizedBox(height: 24),
                   Text('О приложении',
                       style: theme.textTheme.titleMedium

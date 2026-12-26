@@ -6,6 +6,9 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "single_instance.h"
 
+std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+CreateStartupChannel(flutter::BinaryMessenger* messenger);
+
 FlutterWindow::FlutterWindow(
     const flutter::DartProject& project,
     std::vector<std::string> command_line_arguments,
@@ -39,6 +42,7 @@ bool FlutterWindow::OnCreate() {
       std::make_unique<WindowsVpnChannel>(flutter_controller_->engine(), GetHandle());
   quick_actions_channel_ = std::make_unique<QuickActionsChannel>(
       flutter_controller_->engine(), GetHandle());
+  startup_channel_ = CreateStartupChannel(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -54,6 +58,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  startup_channel_.reset();
   quick_actions_channel_.reset();
   deep_link_channel_.reset();
   windows_vpn_channel_.reset();

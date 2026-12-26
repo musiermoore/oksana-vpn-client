@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "deep_link_channel.cpp"
   "quick_actions_channel.cpp"
+  "startup_channel.cpp"
   "windows_vpn_channel.cpp"
   "windows_app_catalog.cpp"
   "flutter_window.cpp"
@@ -54,7 +55,7 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 add_dependencies(${BINARY_NAME} flutter_assemble)
 
 # The TUN helper is a small fixed-operation companion. It runs Xray only from
-# this app directory and exposes start/stop/status over a local named pipe.
+# this app directory and exposes start/stop/status/idle-exit over a local named pipe.
 add_executable(oksana_vpn_privileged_helper WIN32
   "../vpn_helper/main.cpp"
 )
@@ -99,5 +100,27 @@ target_compile_definitions(oksana_worker_fixture PRIVATE "NOMINMAX")
 target_include_directories(oksana_worker_fixture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(oksana_worker_fixture PRIVATE user32.lib ole32.lib)
 set_target_properties(oksana_worker_fixture PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+)
+
+add_executable(oksana_startup_fixture EXCLUDE_FROM_ALL
+  "tests/startup_fixture.cpp"
+)
+apply_standard_settings(oksana_startup_fixture)
+target_include_directories(oksana_startup_fixture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+set_target_properties(oksana_startup_fixture PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+)
+
+# Isolated non-elevated fixture for the helper's update-only idle exit.
+add_executable(oksana_helper_update_fixture EXCLUDE_FROM_ALL
+  "tests/windows_helper_update_fixture.cpp"
+)
+apply_standard_settings(oksana_helper_update_fixture)
+target_compile_definitions(oksana_helper_update_fixture PRIVATE "NOMINMAX")
+target_link_libraries(oksana_helper_update_fixture PRIVATE
+  advapi32.lib crypt32.lib iphlpapi.lib user32.lib
+)
+set_target_properties(oksana_helper_update_fixture PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
 )

@@ -7,6 +7,7 @@ import '../models/subscription_metadata.dart';
 import '../services/auth_api.dart';
 import '../services/auth_store.dart';
 import '../services/subscription_api.dart';
+import '../services/server_menu.dart';
 import '../services/subscription_fallback.dart';
 import '../services/subscription_profile_cache.dart';
 import '../services/subscription_store.dart';
@@ -56,8 +57,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   }
 
   Future<void> _restoreSession() async {
+    String? token;
     try {
-      final token = await _authStore.readToken();
+      token = await _authStore.readToken();
       if (!mounted) return;
       if (token == null || token.isEmpty) {
         setState(() => _restoring = false);
@@ -73,6 +75,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             try {
               await SubscriptionProfileCache().clearMain();
             } catch (_) {}
+            if (token != null) {
+              await ServerMenu(token, const ServerMenuStore()).clear();
+            }
             await _authStore.clear();
           } catch (_) {
             // Secure storage may be temporarily unavailable.
@@ -167,6 +172,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
       MaterialPageRoute<void>(
         builder: (_) => VpnHomeScreen(
           profiles: [],
+          forceFreeOnEntry: true,
           accountName: '',
           initialTab: 0,
           runtime: widget.guestRuntime,

@@ -223,7 +223,7 @@ void WindowsVpnChannel::Request(const flutter::EncodableMap& arguments,
     return;
   }
   const auto& command = *action;
-  if (command != "start" && command != "stop" && command != "status") {
+  if (command != "start" && command != "stop" && command != "status" && command != "exit") {
     result->Error("invalid_command", "Unsupported VPN operation.");
     return;
   }
@@ -245,7 +245,9 @@ void WindowsVpnChannel::Request(const flutter::EncodableMap& arguments,
     }
   }
 
-  HANDLE pipe = ConnectToHelper(1, closed, deadline);
+  // Only an explicit updater request retires an idle companion. Never
+  // start/elevate another helper in this path.
+  HANDLE pipe = ConnectToHelper(command == "exit" ? 20 : 1, closed, deadline);
   if (pipe == INVALID_HANDLE_VALUE && command == "start") {
     // Reuse a live companion without repeating UAC. Only a missing helper
     // starts a new elevated process; status never resurrects it.
@@ -263,10 +265,13 @@ void WindowsVpnChannel::Request(const flutter::EncodableMap& arguments,
     pipe = ConnectToHelper(100, closed, deadline);
   }
   if (pipe == INVALID_HANDLE_VALUE) {
-    if (command == "status" && ConfirmHelperAbsent()) {
+    if ((command == "status" || command == "exit") && ConfirmHelperAbsent()) {
       flutter::EncodableMap response;
       response[flutter::EncodableValue("ok")] = flutter::EncodableValue(true);
       response[flutter::EncodableValue("state")] = flutter::EncodableValue("disconnected");
+      if (command == "exit") {
+        response[flutter::EncodableValue("helperAbsent")] = flutter::EncodableValue(true);
+      }
       result->Success(flutter::EncodableValue(response));
       return;
     }
@@ -275,7 +280,7 @@ void WindowsVpnChannel::Request(const flutter::EncodableMap& arguments,
   }
   DWORD pipe_mode = PIPE_READMODE_BYTE;
   SetNamedPipeHandleState(pipe, &pipe_mode, nullptr, nullptr);
-  const BYTE operation = command == "start" ? 1 : command == "stop" ? 2 : 3;
+  const BYTE operation = command == "start" ? 1 : command == "stop" ? 2 : command == "status" ? 3 : 4;
   const uint32_t config_length = static_cast<uint32_t>(config->size());
   const uint32_t geoip_length = static_cast<uint32_t>(geoip->size());
   const uint32_t geosite_length = static_cast<uint32_t>(geosite->size());
@@ -306,8 +311,28 @@ void WindowsVpnChannel::Request(const flutter::EncodableMap& arguments,
     return;
   }
 
+  if (command == "exit") {
+    // Older helpers reject operation 4. A reply is not proof of process
+    // termination: wait for confirmed absence without killing any process.
+    if (response != 1) {
+      result->Error("helper_in_use", "Idle VPN helper did not accept update shutdown.");
+      return;
+    }
+    const auto exit_deadline = GetTickCount64() + 10000;
+    while (!ConfirmHelperAbsent()) {
+      if (GetTickCount64() >= deadline || GetTickCount64() >= exit_deadline ||
+          WaitForSingleObject(closed, 100) != WAIT_TIMEOUT) {
+        result->Error("helper_in_use", "VPN helper has not exited.");
+        return;
+      }
+    }
+  }
+
   flutter::EncodableMap response_map;
   response_map[flutter::EncodableValue("ok")] = flutter::EncodableValue(response != 0);
+  if (command == "exit") {
+    response_map[flutter::EncodableValue("helperAbsent")] = flutter::EncodableValue(true);
+  }
   response_map[flutter::EncodableValue("state")] =
       flutter::EncodableValue(response == 2 ? "running" : "disconnected");
   if (response == 0) {

@@ -7,6 +7,7 @@ import 'package:oksana_vpn_desktop/app_theme.dart';
 import 'package:oksana_vpn_desktop/models/subscription_metadata.dart';
 import 'package:oksana_vpn_desktop/screens/vpn_home_screen.dart';
 import 'package:oksana_vpn_desktop/services/subscription_api.dart';
+import 'package:oksana_vpn_desktop/services/server_menu.dart';
 import 'package:oksana_vpn_desktop/vpn/vpn_runtime.dart';
 import 'package:oksana_vpn_desktop/widgets/platform_emoji.dart';
 
@@ -15,6 +16,15 @@ import 'free_subscription_test.dart'
 
 const firstUrl = 'https://example.test/one';
 const secondUrl = 'https://example.test/two';
+
+// Each scenario starts from a fresh installation. SecureAppStateStore
+// otherwise retains the preceding test's explicit subscription in memory.
+class _FreshMenuStore extends ServerMenuStore {
+  @override
+  Future<String?> read(String key) async => null;
+  @override
+  Future<void> write(String key, String data) async {}
+}
 
 class CountingRuntime extends ConnectedFakeRuntime {
   int disconnectCalls = 0;
@@ -60,6 +70,7 @@ Future<void> openHome(
       runtime: runtime,
       subscriptionApi: api,
       subscriptionStore: store,
+      menuStore: _FreshMenuStore(),
     ),
   ));
   await tester.pumpAndSettle();

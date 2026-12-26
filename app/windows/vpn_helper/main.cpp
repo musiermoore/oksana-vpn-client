@@ -79,7 +79,7 @@ bool TunnelAdapterIsUp() {
 bool StopXray();
 
 void CloseExitedProcess() {
-  if (g_xray && !IsRunning()) {
+  if (g_xray && WaitForSingleObject(g_xray, 0) == WAIT_OBJECT_0) {
     CloseHandle(g_xray);
     g_xray = nullptr;
     DeleteFileW((g_data / L"profile.json").c_str());
@@ -187,7 +187,7 @@ bool StopXray() {
   if (pid != 0) {
     GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
   }
-  if (WaitForSingleObject(g_xray, 15000) == WAIT_TIMEOUT) return false;
+  if (WaitForSingleObject(g_xray, 15000) != WAIT_OBJECT_0) return false;
   CloseHandle(g_xray);
   g_xray = nullptr;
   DeleteFileW((g_data / L"profile.json").c_str());
@@ -198,6 +198,12 @@ DWORD HandleRequest(HANDLE pipe) {
   BYTE command = 0;
   uint32_t length = 0;
   if (!ReadExact(pipe, &command, sizeof(command)) || !ReadExact(pipe, &length, sizeof(length)) || length > kMaximumPayload) return 0;
+  // Update shutdown is a payload-free fixed operation. It never stops Xray.
+  if (command == 4 && length != 0) {
+    const BYTE rejected = 0;
+    WriteExact(pipe, &rejected, sizeof(rejected));
+    return 1;
+  }
   std::string config;
   std::vector<BYTE> geoip, geosite;
   if (length) {
@@ -222,8 +228,12 @@ DWORD HandleRequest(HANDLE pipe) {
   else if (command == 3) {
     result = !IsRunning() ? 1 : TunnelAdapterIsUp() ? 2 : 0;
   }
-  WriteExact(pipe, &result, sizeof(result));
-  return 1;
+  // An idle helper is retained for ordinary reconnects; only the explicit
+  // updater handshake can retire it. A live or unobservable Xray handle
+  // prevents shutdown. Acknowledgement is flushed before leaving the pipe.
+  else if (command == 4 && g_xray == nullptr) result = 1;
+  const bool replied = WriteExact(pipe, &result, sizeof(result));
+  return command == 4 && result == 1 && replied ? 2 : 1;
 }
 
 }  // namespace
@@ -260,11 +270,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         1, 64, 64, 0, &security);
     if (pipe == INVALID_HANDLE_VALUE) break;
     const BOOL connected = ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
-    if (connected && ClientMatchesCurrentUser(pipe)) HandleRequest(pipe);
+    const bool exit_for_update =
+        connected && ClientMatchesCurrentUser(pipe) && HandleRequest(pipe) == 2;
     FlushFileBuffers(pipe);
     DisconnectNamedPipe(pipe);
     CloseHandle(pipe);
     CloseExitedProcess();
+    if (exit_for_update) break;
   }
   StopXray();
   DeleteFileW((g_data / L"profile.json").c_str());

@@ -1,9 +1,11 @@
 import Cocoa
 import FlutterMacOS
+import ServiceManagement
 
 class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private let frameAutosaveKey = "OksanaVPNMainWindow"
   private var quickActions: MacSystemQuickActions?
+  private var startupChannel: FlutterMethodChannel?
   private var hideAfterFullScreen = false
 
   var canQuitFromMenu: Bool { quickActions?.canTerminate ?? true }
@@ -26,6 +28,50 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     )
     (NSApplication.shared.delegate as? AppDelegate)?.registerSparkleChannel(sparkleChannel)
 
+
+    let startup = FlutterMethodChannel(
+      name: "oksanavpn/startup",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    startup.setMethodCallHandler { call, result in
+      guard #available(macOS 13.0, *) else {
+        if call.method == "get" { result("unavailable") }
+        else if call.method == "setEnabled" {
+          result(FlutterError(code: "startup", message: "Requires macOS 13", details: nil))
+        } else { result(FlutterMethodNotImplemented) }
+        return
+      }
+      let service = SMAppService.mainApp
+      switch call.method {
+      case "get":
+        switch service.status {
+        case .enabled: result("on")
+        case .notRegistered: result("off")
+        case .requiresApproval: result("blocked")
+        case .notFound: result("unavailable")
+        @unknown default: result("unavailable")
+        }
+      case "setEnabled":
+        guard let enabled = call.arguments as? Bool else {
+          result(FlutterError(code: "argument", message: "Expected a boolean", details: nil))
+          return
+        }
+        do {
+          // Register only this app as a login item; do not start VPN or change helpers.
+          if enabled && service.status == .notRegistered { try service.register() }
+          else if !enabled && service.status == .enabled { try service.unregister() }
+          else if (enabled && service.status != .enabled) || (!enabled && service.status != .notRegistered) {
+            result(FlutterError(code: "startup", message: "Login item unavailable or requires approval", details: nil))
+            return
+          }
+          result(nil)
+        } catch {
+          result(FlutterError(code: "startup", message: "Login item registration unavailable", details: nil))
+        }
+      default: result(FlutterMethodNotImplemented)
+      }
+    }
+    startupChannel = startup
 
     quickActions = MacSystemQuickActions(
       window: self,
