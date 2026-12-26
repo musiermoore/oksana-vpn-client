@@ -62,9 +62,13 @@ void main() {
         windowsUpdatePowerShellEnvironment(root, {
           'PsModulePath': r'C:\Program Files\PowerShell\7\Modules',
           'OKSANA_UPDATE_FILE': 'installer.exe',
+        }, parent: {
+          'PSMODULEPATH': 'inherited',
+          'SystemRoot': root
         }),
         {
-          'PSModulePath': r'C:\Windows\System32\WindowsPowerShell\v1.0\Modules',
+          'PSMODULEPATH': r'C:\Windows\System32\WindowsPowerShell\v1.0\Modules',
+          'SYSTEMROOT': root,
           'OKSANA_UPDATE_FILE': 'installer.exe',
         });
   });
@@ -83,11 +87,40 @@ void main() {
               r"if ($cmd.ModuleName -ne 'Microsoft.PowerShell.Security') { exit 1 }; "
               r'Get-AuthenticodeSignature -LiteralPath $env:OKSANA_AUDIT_EXE | Out-Null',
         ],
+        includeParentEnvironment: false,
         environment: windowsUpdatePowerShellEnvironment(root, {
           'PSModulePath': r'C:\Program Files\PowerShell\7\Modules',
           'OKSANA_AUDIT_EXE': Platform.resolvedExecutable,
         }));
     expect(result.exitCode, 0, reason: result.stderr.toString());
+  }, skip: !Platform.isWindows);
+
+  test('Windows launcher executes coordinator code with case-safe environment',
+      () async {
+    final root = Platform.environment['SystemRoot']!;
+    final directory =
+        await Directory.systemTemp.createTemp('oksana-launcher-test-');
+    try {
+      final status = File.fromUri(directory.uri.resolve('ready'));
+      await launchWindowsUpdateCoordinator(
+        windowsRoot: root,
+        directory: directory,
+        environment: {
+          'OKSANA_FIXTURE_STATUS': status.path,
+          'PsModulePath': 'ignored'
+        },
+        code:
+            r"$ErrorActionPreference = 'Stop'; Set-Content -LiteralPath $env:OKSANA_FIXTURE_STATUS -Value 'ready' -Encoding ASCII",
+      );
+      expect(
+          await waitForWindowsUpdateCoordinator(status,
+              timeout: const Duration(seconds: 10)),
+          isTrue);
+    } finally {
+      // Allow the coordinator to close its independent output streams.
+      await Future<void>.delayed(const Duration(seconds: 1));
+      await directory.delete(recursive: true);
+    }
   }, skip: !Platform.isWindows);
 
   test('only verified registration marks an update as an in-place upgrade', () {

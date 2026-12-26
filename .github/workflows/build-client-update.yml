@@ -208,6 +208,17 @@ jobs:
           $tokens = $null; $parseErrors = $null
           [void][System.Management.Automation.Language.Parser]::ParseInput($coordinator.Groups[1].Value, [ref]$tokens, [ref]$parseErrors)
           if ($parseErrors.Count -gt 0) { throw 'Windows update coordinator syntax invalid.' }
+      - name: Exercise Windows update handoff and restart fixtures
+        shell: pwsh
+        run: |
+          python -m unittest discover -s scripts/tests -p test_windows_update_coordinator.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Windows updater integration fixture failed.' }
+          Push-Location app
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter pub get failed.' }
+          flutter test --no-pub test/windows_update_handoff_test.dart test/app_update_service_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Windows updater regression tests failed.' }
+          Pop-Location
       - name: Preflight signing configuration
         if: needs.prepare.outputs.windows_mode == 'signed'
         shell: pwsh

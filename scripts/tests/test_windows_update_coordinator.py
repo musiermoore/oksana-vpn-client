@@ -26,6 +26,68 @@ class WindowsUpdateCoordinatorTests(unittest.TestCase):
             ) as directory:
                 self.exercise(Path(directory), blocked)
 
+    def test_launcher_survives_parent_exit_and_can_launch_next_process(self):
+        # Exercise the exact application launcher, with a harmless coordinator
+        # and simulated installer. The installer marker is written only by a
+        # second real Windows PowerShell process after the fixture parent exits.
+        source = (ROOT / "app/lib/services/windows_update_handoff.dart").read_text(encoding="utf-8")
+        launcher = source.split('const _coordinatorLauncher = r' + '"' * 3, 1)[1].split('"' * 3 + ';', 1)[0]
+        ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        def encoded(code):
+            return base64.b64encode(code.encode("utf-16-le")).decode("ascii")
+        with tempfile.TemporaryDirectory(prefix="oksana-launcher-fixture-") as folder:
+            directory = Path(folder)
+            ready, leave, done = (directory / name for name in ("ready", "leave", "done"))
+            env = {key.upper(): value for key, value in os.environ.items()}
+            env.update({
+                "PSMODULEPATH": str(ps.parent / "Modules"),
+                "OKSANA_UPGRADE_POWERSHELL": str(ps),
+                "OKSANA_UPGRADE_STDOUT": str(directory / "stdout.log"),
+                "OKSANA_UPGRADE_STDERR": str(directory / "stderr.log"),
+                "OKSANA_FIXTURE_READY": str(ready),
+                "OKSANA_FIXTURE_LEAVE": str(leave),
+                "OKSANA_FIXTURE_DONE": str(done),
+                "OKSANA_FIXTURE_CHILD_CODE": encoded("Set-Content -LiteralPath $env:OKSANA_FIXTURE_DONE -Value 'installed-and-restarted' -Encoding ASCII"),
+            })
+            child = subprocess.Popen(
+                [str(ps), "-NoProfile", "-NonInteractive", "-Command",
+                 "for ($i=0; $i -lt 200; $i++) { if (Test-Path -LiteralPath $env:OKSANA_FIXTURE_LEAVE) { exit 0 }; Start-Sleep -Milliseconds 100 }; exit 3"],
+                env=env, creationflags=subprocess.CREATE_NO_WINDOW,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            try:
+                env["OKSANA_FIXTURE_PARENT_PID"] = str(child.pid)
+                env["OKSANA_UPGRADE_CODE"] = encoded("""
+$ErrorActionPreference='Stop'
+$parent = Get-Process -Id ([int]$env:OKSANA_FIXTURE_PARENT_PID)
+$null = $parent.Handle
+Set-Content -LiteralPath $env:OKSANA_FIXTURE_READY -Value 'ready' -Encoding ASCII
+if (-not $parent.WaitForExit(20000) -or $parent.ExitCode -ne 0) { exit 3 }
+$next = Start-Process -FilePath $env:OKSANA_UPGRADE_POWERSHELL -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$env:OKSANA_FIXTURE_CHILD_CODE) -WindowStyle Hidden -Wait -PassThru
+exit $next.ExitCode
+""")
+                # Wait for the actual launcher exit, not inherited pipe EOF.
+                launch = subprocess.Popen([str(ps), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(launcher)], env=env, creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.assertEqual(launch.wait(timeout=15), 0)
+                deadline = time.monotonic() + 10
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(ready.exists())
+                self.assertFalse(done.exists(), "simulated installer ran before app closed")
+                leave.write_text("exit", encoding="ascii")
+                self.assertEqual(child.wait(timeout=10), 0)
+                deadline = time.monotonic() + 10
+                while not done.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(done.exists(), "coordinator stopped after parent exited")
+                self.assertEqual(done.read_text(encoding="ascii").strip(), "installed-and-restarted")
+                # Allow independent redirected streams to close before cleanup.
+                time.sleep(1)
+            finally:
+                leave.write_text("exit", encoding="ascii")
+                if child.poll() is None:
+                    child.wait(timeout=10)
+
     def exercise(self, directory, blocked):
         root = Path(os.environ["SystemRoot"])
         ps = root / "System32/WindowsPowerShell/v1.0/powershell.exe"

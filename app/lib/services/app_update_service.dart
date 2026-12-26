@@ -1049,6 +1049,7 @@ try {
 } | ConvertTo-Json -Compress
 '''
               ],
+              includeParentEnvironment: false,
               environment: windowsUpdatePowerShellEnvironment(windowsRoot, {
                 'OKSANA_UPDATE_FILE': file.path,
                 'OKSANA_UPDATE_TRUST':
@@ -1104,8 +1105,9 @@ try {
                     '-NoProfile',
                     '-NonInteractive',
                     '-Command',
-                    r'Start-Process -FilePath $env:OKSANA_UPDATE_FILE'
+                    r"$ErrorActionPreference = 'Stop'; Start-Process -FilePath $env:OKSANA_UPDATE_FILE"
                   ],
+                  includeParentEnvironment: false,
                   environment: windowsUpdatePowerShellEnvironment(
                       windowsRoot, {'OKSANA_UPDATE_FILE': file.path}));
               if (opened.exitCode != 0) {
