@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -17,6 +18,7 @@ class AppSettingsStore {
   static const _themeModeKey = 'app_theme_mode';
   static const _vpnModeKey = 'vpn_mode';
   static const _vpnRoutingSettingsKey = 'vpn_routing_settings';
+  static const _androidBypassMigrationKey = 'android_russian_bypass_v1';
   static const _globalDnsSettingsKey = 'global_dns_settings';
   static const _localSocksAuthSettingsKey = 'local_socks_auth_settings';
   static const _profilePingModeKey = 'profile_ping_mode';
@@ -82,13 +84,10 @@ class AppSettingsStore {
   Future<VpnRoutingSettings> readRoutingSettings({bool? isAndroid}) async {
     final String? value;
     if (isAndroid ?? Platform.isAndroid) {
-      final initialSettings = VpnRoutingSettings(
-        perAppProxyMode: PerAppProxyMode.bypass,
-        perAppProxyApps: russianServiceApps.keys.toList(growable: false),
-      );
-      value = await SecureAppStateStore.readOrInitializeFresh(
+      value = await SecureAppStateStore.readWithMigration(
         _vpnRoutingSettingsKey,
-        initialSettings.encode(),
+        migrationKey: _androidBypassMigrationKey,
+        transform: _enableAndroidBypassIfOff,
       );
     } else {
       value = await SecureAppStateStore.read(_vpnRoutingSettingsKey);
@@ -96,6 +95,40 @@ class AppSettingsStore {
 
     if (value == null || value.isEmpty) return const VpnRoutingSettings();
     return VpnRoutingSettings.decode(value);
+  }
+
+  static String _enableAndroidBypassIfOff(String? saved) {
+    final packages = russianServiceApps.keys.toList(growable: false);
+    if (saved == null || saved.isEmpty) {
+      return VpnRoutingSettings(
+        perAppProxyMode: PerAppProxyMode.bypass,
+        perAppProxyApps: packages,
+      ).encode();
+    }
+
+    try {
+      final decoded = jsonDecode(saved);
+      if (decoded is! Map<String, dynamic>) return saved;
+
+      final mode = decoded['perAppProxyMode'];
+      if (decoded.containsKey('perAppProxyMode') &&
+          !PerAppProxyMode.values.any((item) => item.name == mode)) {
+        return saved;
+      }
+      if (VpnRoutingSettings.decode(saved).perAppProxyMode !=
+          PerAppProxyMode.off) {
+        return saved;
+      }
+
+      // Never reinterpret a previously disabled VPN-only selection as bypass.
+      // Set only the verified preset, retaining all unrelated template data.
+      decoded['perAppProxyMode'] = PerAppProxyMode.bypass.name;
+      decoded['perAppProxyApps'] = packages;
+      decoded['excludedApps'] = packages;
+      return jsonEncode(decoded);
+    } on FormatException {
+      return saved;
+    }
   }
 
   Future<void> saveRoutingSettings(VpnRoutingSettings settings) =>

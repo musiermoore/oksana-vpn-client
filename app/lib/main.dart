@@ -85,8 +85,8 @@ class _OksanaVpnAppState extends State<OksanaVpnApp> {
 
   Future<void> _restoreThemeMode() async {
     try {
-      // Persist the installation default before an account or guest session
-      // starts writing preferences. Existing state always wins.
+      // Apply the one-time Android preset migration before an account or
+      // guest session starts using the persisted routing settings.
       if (Platform.isAndroid) {
         await _settingsStore.readRoutingSettings();
       }
