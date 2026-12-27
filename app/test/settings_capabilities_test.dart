@@ -70,6 +70,20 @@ void main() {
     expect(apps, findsOneWidget);
     expect(config, findsOneWidget);
     expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Прокси по приложениям'),
+        matching: find.byIcon(Icons.filter_alt_outlined),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Роутинг приложения'),
+        matching: find.byIcon(Icons.account_tree_outlined),
+      ),
+      findsOneWidget,
+    );
+    expect(
         tester.getTopLeft(exclusions).dy, lessThan(tester.getTopLeft(apps).dy));
     expect(tester.getTopLeft(apps).dy, lessThan(tester.getTopLeft(config).dy));
 

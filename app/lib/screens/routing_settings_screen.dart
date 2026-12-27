@@ -7,6 +7,7 @@ import '../app_theme.dart';
 import '../models/vpn_routing_settings.dart';
 import '../services/routing_template_importer.dart';
 import '../widgets/settings_action_card.dart';
+import '../widgets/settings_subpage_app_bar.dart';
 
 const _routingImportChannel = MethodChannel('oksanavpn/deep_links');
 
@@ -448,27 +449,8 @@ class _RoutingSettingsScreenState extends State<RoutingSettingsScreen> {
         if (!didPop && !_allowExit) _confirmDiscard();
       },
       child: Scaffold(
-        appBar: AppBar(
-          backgroundColor: theme.scaffoldBackgroundColor,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-          scrolledUnderElevation: 0,
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(1),
-            child: Divider(
-              height: 1,
-              thickness: 1,
-              color: theme.dividerColor,
-            ),
-          ),
-          centerTitle: false,
-          leadingWidth: 48,
-          titleSpacing: 0,
-          title: Text(
-            'Маршрутизация',
-            style: theme.textTheme.titleMedium
-                ?.copyWith(fontSize: 18, fontWeight: FontWeight.w700),
-          ),
+        appBar: RoutingSubpageAppBar(
+          title: 'Маршрутизация',
           actions: [
             Padding(
               padding: const EdgeInsets.only(right: 16),

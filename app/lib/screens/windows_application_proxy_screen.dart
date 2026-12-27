@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 
 import '../models/vpn_routing_settings.dart';
 import '../vpn/vpn_runtime.dart';
+import '../widgets/settings_subpage_app_bar.dart';
 import 'application_catalog.dart';
 
 /// Global Windows TUN process selection. App choices are paths, not separate
@@ -235,7 +236,7 @@ class _WindowsApplicationProxyScreenState
         if (!didPop && !_allowPop && _hasUnsavedChanges) _confirmDiscard();
       },
       child: Scaffold(
-        appBar: AppBar(title: const Text('Прокси по приложениям')),
+        appBar: const RoutingSubpageAppBar(title: 'Прокси по приложениям'),
         body: SafeArea(
           child: Center(
             child: ConstrainedBox(

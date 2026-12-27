@@ -28,12 +28,30 @@ class SecureAppStateStore {
 
   static Map<String, String> _values = {};
   static bool _loaded = false;
+  static bool _freshInstall = false;
   static Future<void>? _loading;
   static Future<void> _writeQueue = Future<void>.value();
 
   static Future<String?> read(String key) async {
     await _ensureLoaded();
     return _values[key];
+  }
+
+  /// Initialize a default once, only when no prior application state existed.
+  /// A saved (even empty) value and unreadable legacy storage are never new installs.
+  static Future<String?> readOrInitializeFresh(String key, String value) async {
+    await _ensureLoaded();
+    final saved = _values[key];
+    if (saved != null || !_freshInstall) return saved;
+
+    _values[key] = value;
+    try {
+      await _persist();
+      return value;
+    } catch (_) {
+      if (_values[key] == value) _values.remove(key);
+      rethrow;
+    }
   }
 
   static Future<void> write(String key, String value) async {
@@ -86,9 +104,11 @@ class SecureAppStateStore {
     }
 
     String? previousState;
+    var legacyStorageReadable = true;
     try {
       previousState = await _storage.read(key: _previousStateKey);
     } catch (_) {
+      legacyStorageReadable = false;
       // Continue from the existing per-key values if the transitional item
       // has a separate Keychain permission.
     }
@@ -111,12 +131,17 @@ class SecureAppStateStore {
         try {
           value = await _storage.read(key: key);
         } catch (_) {
+          legacyStorageReadable = false;
           // One inaccessible preference must not block session restoration.
           continue;
         }
       }
       if (value != null) _values[key] = value;
     }
+    _freshInstall = storedState == null &&
+        previousState == null &&
+        legacyStorageReadable &&
+        _values.isEmpty;
     if (_values.isNotEmpty) await _persist();
   }
 

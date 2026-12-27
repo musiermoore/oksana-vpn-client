@@ -7,6 +7,7 @@ import '../app_theme.dart';
 import '../models/russian_service_apps.dart';
 import '../models/vpn_routing_settings.dart';
 import '../vpn/vpn_runtime.dart';
+import '../widgets/settings_subpage_app_bar.dart';
 import 'application_catalog.dart';
 
 /// Edits Android VPN exclusions or process rules in the active template.
@@ -496,7 +497,7 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
         if (!didPop && !_allowExit && _hasUnsavedChanges) _confirmDiscard();
       },
       child: Scaffold(
-        appBar: AppBar(title: Text(widget.title)),
+        appBar: RoutingSubpageAppBar(title: widget.title),
         body: SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -664,10 +665,11 @@ class _ApplicationRuleScreenState extends State<_ApplicationRuleScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
-            title: Text(widget.rule == null
-                ? 'Добавить приложение'
-                : 'Изменить приложение')),
+        appBar: RoutingSubpageAppBar(
+          title: widget.rule == null
+              ? 'Добавить приложение'
+              : 'Изменить приложение',
+        ),
         body: SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -766,7 +768,7 @@ class _ApplicationPickerState extends State<_ApplicationPicker> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Установленные приложения')),
+        appBar: const RoutingSubpageAppBar(title: 'Установленные приложения'),
         body: Center(
             child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 720),

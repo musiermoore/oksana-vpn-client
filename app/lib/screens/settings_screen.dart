@@ -510,7 +510,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           enabled: canChange,
                           child: ListTile(
                             enabled: canChange,
-                            leading: Icon(Icons.apps_outlined,
+                            leading: Icon(Icons.filter_alt_outlined,
                                 color: colors.primary),
                             title: const Text('Прокси по приложениям'),
                             subtitle: Text(_perAppProxySummary),
@@ -525,8 +525,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           enabled: canChange,
                           child: ListTile(
                             enabled: canChange,
-                            leading:
-                                Icon(Icons.apps_rounded, color: colors.primary),
+                            leading: Icon(
+                                _supportsAppExclusions
+                                    ? Icons.account_tree_outlined
+                                    : Icons.filter_alt_outlined,
+                                color: colors.primary),
                             title: Text(_appRoutingTitle),
                             subtitle: Text(_supportsAppExclusions
                                 ? 'Правила для отдельных приложений'

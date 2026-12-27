@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../models/local_socks_auth_settings.dart';
@@ -5,6 +7,7 @@ import '../models/connection_policy.dart';
 import '../models/profile_ping_mode.dart';
 import '../models/profile_ping_target.dart';
 import '../models/vpn_routing_settings.dart';
+import '../models/russian_service_apps.dart';
 import '../vpn/vpn_runtime.dart';
 import 'secure_app_state_store.dart';
 
@@ -76,8 +79,21 @@ class AppSettingsStore {
   Future<void> saveVpnMode(VpnMode mode) =>
       SecureAppStateStore.write(_vpnModeKey, mode.name);
 
-  Future<VpnRoutingSettings> readRoutingSettings() async {
-    final value = await SecureAppStateStore.read(_vpnRoutingSettingsKey);
+  Future<VpnRoutingSettings> readRoutingSettings({bool? isAndroid}) async {
+    final String? value;
+    if (isAndroid ?? Platform.isAndroid) {
+      final initialSettings = VpnRoutingSettings(
+        perAppProxyMode: PerAppProxyMode.bypass,
+        perAppProxyApps: russianServiceApps.keys.toList(growable: false),
+      );
+      value = await SecureAppStateStore.readOrInitializeFresh(
+        _vpnRoutingSettingsKey,
+        initialSettings.encode(),
+      );
+    } else {
+      value = await SecureAppStateStore.read(_vpnRoutingSettingsKey);
+    }
+
     if (value == null || value.isEmpty) return const VpnRoutingSettings();
     return VpnRoutingSettings.decode(value);
   }
