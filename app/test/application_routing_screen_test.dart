@@ -3,11 +3,118 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oksana_vpn_desktop/app_theme.dart';
+import 'package:oksana_vpn_desktop/models/russian_service_apps.dart';
 import 'package:oksana_vpn_desktop/models/vpn_routing_settings.dart';
 import 'package:oksana_vpn_desktop/screens/application_routing_screen.dart';
 import 'package:oksana_vpn_desktop/vpn/vpn_runtime.dart';
 
 void main() {
+  test('Russian preset uses exact verified app IDs', () {
+    expect(russianServiceApps.length, greaterThan(100));
+    expect(
+        russianServiceApps.keys,
+        containsAll([
+          'ru.ozon.app.android',
+          'com.wildberries.ru',
+          'ru.rostel',
+          'ru.sberbankmobile',
+          'com.idamob.tinkoff.android',
+        ]));
+    expect(
+        russianServiceApps.keys,
+        everyElement(matches(
+          r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$',
+        )));
+    expect(russianServiceApps.keys, isNot(contains('com.android.chrome')));
+  });
+
+  testWidgets('Android bypass preset adds exact packages and preserves edits',
+      (tester) async {
+    VpnRoutingSettings? saved;
+    const manual = 'com.example.manual';
+    const ozon = 'ru.ozon.app.android';
+    const bank = 'ru.sberbankmobile';
+    const missing = 'ru.rostel';
+
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => TextButton(
+          onPressed: () async {
+            saved = await Navigator.of(context).push<VpnRoutingSettings>(
+              MaterialPageRoute(
+                builder: (_) => ApplicationRoutingScreen(
+                  settings: const VpnRoutingSettings(
+                    perAppProxyMode: PerAppProxyMode.bypass,
+                    perAppProxyApps: [manual],
+                  ),
+                  exclusions: true,
+                  loadApplications: () async => const [
+                    VpnApplication(id: manual, name: 'Manual'),
+                    VpnApplication(id: ozon, name: 'Ozon'),
+                    VpnApplication(id: bank, name: 'Сбербанк Онлайн'),
+                    VpnApplication(id: 'com.example.browser', name: 'Browser'),
+                  ],
+                ),
+              ),
+            );
+          },
+          child: const Text('Открыть'),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('Открыть'));
+    await tester.pumpAndSettle();
+    await tester
+        .tap(find.byKey(const ValueKey('android-russian-service-preset')));
+    await tester.pumpAndSettle();
+
+    final ozonRow = find.byKey(const ValueKey('android-app-$ozon'));
+    await tester.ensureVisible(ozonRow);
+    expect(tester.widget<CheckboxListTile>(ozonRow).value, true);
+    expect(find.byKey(const ValueKey('android-app-$missing')), findsNothing);
+    await tester.tap(ozonRow);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byType(TextField));
+    await tester.enterText(find.byType(TextField), missing);
+    await tester.pumpAndSettle();
+    final missingRow = find.byKey(const ValueKey('android-app-$missing'));
+    expect(tester.widget<CheckboxListTile>(missingRow).value, true);
+
+    await tester.tap(find.text('Сохранить'));
+    await tester.pumpAndSettle();
+    expect(saved!.perAppProxyMode, PerAppProxyMode.bypass);
+    expect(saved!.perAppProxyApps, containsAll([manual, bank, missing]));
+    expect(saved!.perAppProxyApps, isNot(contains(ozon)));
+    expect(saved!.perAppProxyApps, isNot(contains('com.example.browser')));
+    expect(VpnRoutingSettings.decode(saved!.encode()).perAppProxyApps,
+        unorderedEquals(saved!.perAppProxyApps));
+  });
+
+  testWidgets('Android preset enables bypass explicitly, not VPN-only',
+      (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: ApplicationRoutingScreen(
+        settings: VpnRoutingSettings(),
+        exclusions: true,
+      ),
+    ));
+    final preset = find.byKey(const ValueKey('android-russian-service-preset'));
+    expect(preset, findsOneWidget);
+    await tester.tap(find.text('ВКЛ'));
+    await tester.pumpAndSettle();
+    expect(preset, findsNothing);
+    await tester.tap(find.text('ВЫКЛ'));
+    await tester.pumpAndSettle();
+    await tester.tap(preset);
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<SegmentedButton<PerAppProxyMode>>(
+                find.byType(SegmentedButton<PerAppProxyMode>))
+            .selected,
+        {PerAppProxyMode.bypass});
+  });
+
   testWidgets(
       'Android installed catalog multi-check, search and selected filter',
       (tester) async {

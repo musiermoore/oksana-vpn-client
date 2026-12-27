@@ -82,9 +82,8 @@ class WindowsTunRuntime implements VpnRuntime {
         globalDnsSettings,
       );
       stage = 'geodata';
-      final geoData = routingSettings.enabled
-          ? await RoutingGeoDataLoader.download(routingSettings.activeTemplate)
-          : const <String, List<int>>{};
+      final geoData =
+          await RoutingGeoDataLoader.download(profile, routingSettings);
       if (_disposed || generation != _commandGeneration) return;
       stage = 'service_start';
       final response = await _request({

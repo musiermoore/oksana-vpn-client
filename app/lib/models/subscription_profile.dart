@@ -139,7 +139,10 @@ class SubscriptionProfile {
 
   Map<String, dynamic> toRuntimeConfiguration() {
     final runtimeConfiguration = Map<String, dynamic>.from(configuration)
-      ..remove('group');
+      ..remove('group')
+      // The client provisions these assets before invoking Xray. Do not let
+      // the native privileged process re-fetch provider URLs on a cron job.
+      ..remove('geodata');
     runtimeConfiguration.remove('shortDescription');
     runtimeConfiguration.remove('description');
     runtimeConfiguration.remove('subtitle');

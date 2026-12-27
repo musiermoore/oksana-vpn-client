@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.TrafficStats
@@ -395,12 +396,18 @@ class OksanaVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .addRoute("::", 0)
             .addDnsServer(TUN_DNS)
-        if (request.allowApps && request.apps.isEmpty()) throw VpnFailure("app_rules")
         try {
-            request.apps.forEach {
-                if (request.allowApps) builder.addAllowedApplication(it)
-                else builder.addDisallowedApplication(it)
+            val configured = configureApplicationFilter(request.apps, request.allowApps) { packageId ->
+                try {
+                    if (request.allowApps) builder.addAllowedApplication(packageId)
+                    else builder.addDisallowedApplication(packageId)
+                    true
+                } catch (_: PackageManager.NameNotFoundException) {
+                    false
+                }
             }
+
+            if (!configured) throw VpnFailure("app_rules")
         } catch (_: Exception) {
             throw VpnFailure("app_rules")
         }

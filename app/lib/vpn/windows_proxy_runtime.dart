@@ -99,6 +99,7 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
       stage = 'geodata';
       final assetDirectory = await _prepareAssetDirectory(
         directory,
+        profile,
         routingSettings,
       );
       final configFile = File('${directory.path}/profile.json');
@@ -404,9 +405,12 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
 
   Future<String> _prepareAssetDirectory(
     Directory workingDirectory,
+    SubscriptionProfile profile,
     VpnRoutingSettings routingSettings,
   ) async {
-    if (!routingSettings.enabled) return _resourceDirectory;
+    final downloaded =
+        await RoutingGeoDataLoader.download(profile, routingSettings);
+    if (downloaded.isEmpty) return _resourceDirectory;
 
     final assetDirectory = Directory('${workingDirectory.path}/assets');
     await assetDirectory.create();
@@ -420,8 +424,6 @@ class WindowsProxyRuntime implements VpnRuntime, VpnConnectivityProbe {
       await bundledFile.copy('${assetDirectory.path}/$fileName');
     }
 
-    final downloaded =
-        await RoutingGeoDataLoader.download(routingSettings.activeTemplate);
     for (final entry in downloaded.entries) {
       final fileName = switch (entry.key) {
         'geoipData' => 'geoip.dat',

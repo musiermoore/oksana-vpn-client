@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oksana_vpn_desktop/models/local_socks_auth_settings.dart';
@@ -54,7 +56,7 @@ void main() {
         .whereType<Text>()
         .map((title) => title.data)
         .toList();
-    expect(tiles,contains('Управление подписками'));
+    expect(tiles, contains('Управление подписками'));
     expect(tiles.indexOf('Автозапуск'),
         tiles.indexOf('Управление подписками') + 1);
     expect(tester.getTopLeft(find.text('Автозапуск')).dy,
@@ -98,7 +100,8 @@ void main() {
     expect(find.text('Прокси по приложениям'), findsOneWidget);
     await tester.tap(find.text('Прокси по приложениям'));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(AppBar, 'Прокси по приложениям'), findsOneWidget);
+    expect(
+        find.widgetWithText(AppBar, 'Прокси по приложениям'), findsOneWidget);
     expect(find.text('ВЫКЛ'), findsNothing);
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -131,7 +134,9 @@ void main() {
     expect(find.text('Роутинг приложения'), findsNothing);
     expect(find.text('Роутинг конфига'), findsOneWidget);
     expect(find.byType(StartupTile), findsNothing);
-    final version = find.text('Версия ядра Xray');
+    final version = find.text(Platform.isMacOS
+        ? 'Версия ядра Xray (установлено для TUN)'
+        : 'Версия ядра Xray');
     await tester.scrollUntilVisible(version, 250,
         scrollable: find.byType(Scrollable).first);
     await tester.pumpAndSettle();

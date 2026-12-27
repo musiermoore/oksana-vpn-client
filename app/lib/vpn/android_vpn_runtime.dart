@@ -112,18 +112,18 @@ class AndroidVpnRuntime
       request['profileName'] = profile.name;
       request['expiresAt'] = expiry.millisecondsSinceEpoch;
       if (quickConnectId != null) request['quickConnectId'] = quickConnectId;
-      if (routingSettings.enabled) {
-        final data =
-            await RoutingGeoDataLoader.download(routingSettings.activeTemplate);
-        for (final entry in data.entries) {
-          request[entry.key] = entry.value is Uint8List
-              ? entry.value
-              : Uint8List.fromList(entry.value);
-        }
+      final data =
+          await RoutingGeoDataLoader.download(profile, routingSettings);
+      for (final entry in data.entries) {
+        request[entry.key] = entry.value is Uint8List
+            ? entry.value
+            : Uint8List.fromList(entry.value);
       }
       if (_disposed ||
           generation != _quickPreparation ||
-          !expiry.isAfter(DateTime.now())) return;
+          !expiry.isAfter(DateTime.now())) {
+        return;
+      }
       await _channel.invokeMethod<void>('prepareQuickConnect', request);
     } catch (_) {
       // Preparation is auxiliary; an unavailable profile falls back to UI.
@@ -160,6 +160,7 @@ class AndroidVpnRuntime
     final operation = ++_operation;
     _preparing = true;
     _update(const VpnRuntimeSnapshot(phase: VpnRuntimePhase.starting));
+    var stage = 'prepare_config';
     try {
       final request = AndroidXrayConfiguration.prepare(
         profile,
@@ -169,17 +170,17 @@ class AndroidVpnRuntime
         localSocksAuthSettings,
       );
       request['profileName'] = profile.name;
-      if (routingSettings.enabled) {
-        final data =
-            await RoutingGeoDataLoader.download(routingSettings.activeTemplate);
-        for (final entry in data.entries) {
-          request[entry.key] = entry.value is Uint8List
-              ? entry.value
-              : Uint8List.fromList(entry.value);
-        }
+      stage = 'geodata';
+      final data =
+          await RoutingGeoDataLoader.download(profile, routingSettings);
+      for (final entry in data.entries) {
+        request[entry.key] = entry.value is Uint8List
+            ? entry.value
+            : Uint8List.fromList(entry.value);
       }
       if (_disposed || operation != _operation) return;
       _preparing = false;
+      stage = 'native_start';
       final state =
           await _channel.invokeMapMethod<String, Object?>('start', request);
       if (operation == _operation) _acceptState(state);
@@ -201,7 +202,7 @@ class AndroidVpnRuntime
           userInitiated:
               error is PlatformException && error.code == 'permission',
           errorMessage: message,
-          diagnostic: VpnDiagnostic.fromError(error, stage: 'native_start')));
+          diagnostic: VpnDiagnostic.fromError(error, stage: stage)));
       throw VpnRuntimeException(message);
     }
   }

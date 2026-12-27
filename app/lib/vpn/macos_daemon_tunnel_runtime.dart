@@ -93,9 +93,8 @@ class MacosDaemonTunnelRuntime implements VpnRuntime {
     _publish();
     var stage = 'geodata';
     try {
-      final rawGeoData = routingSettings.enabled
-          ? await RoutingGeoDataLoader.download(routingSettings.activeTemplate)
-          : const <String, List<int>>{};
+      final rawGeoData =
+          await RoutingGeoDataLoader.download(profile, routingSettings);
       final geoData = rawGeoData.map(
         (key, bytes) => MapEntry(key, base64Encode(bytes)),
       );

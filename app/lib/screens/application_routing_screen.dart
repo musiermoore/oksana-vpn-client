@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../app_theme.dart';
+import '../models/russian_service_apps.dart';
 import '../models/vpn_routing_settings.dart';
 import '../vpn/vpn_runtime.dart';
 import 'application_catalog.dart';
@@ -56,7 +57,7 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
     super.initState();
     if (widget.exclusions) {
       for (final id in _selectedApps) {
-        _catalog[id] = VpnApplication(id: id, name: id);
+        _catalog[id] = _createCatalogEntry(id);
       }
       _index.rebuild();
       if (_perAppMode != PerAppProxyMode.off) _loadCatalog();
@@ -65,6 +66,7 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
 
   Future<List<VpnApplication>>? _pending;
   List<VpnApplication>? _installed;
+  Set<String>? _installedPackageIds;
 
   Future<List<VpnApplication>> _applications() {
     final apps = _installed;
@@ -92,9 +94,10 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
       final entries = await _applications();
       if (!mounted) return;
       setState(() {
-        _catalog.removeWhere((id, _) =>
-            !_selectedApps.contains(id) && !_manual.contains(id));
+        _catalog.removeWhere(
+            (id, _) => !_selectedApps.contains(id) && !_manual.contains(id));
         _icons.clear();
+        _installedPackageIds = entries.map((app) => app.id).toSet();
         for (final app in entries) {
           if (app.id.isNotEmpty) _catalog[app.id] = app;
         }
@@ -113,10 +116,33 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
     super.dispose();
   }
 
+  VpnApplication _createCatalogEntry(String id) =>
+      VpnApplication(id: id, name: russianServiceApps[id] ?? id);
+
+  bool _isUninstalledPresetApp(String id) =>
+      russianServiceApps.containsKey(id) &&
+      _installedPackageIds != null &&
+      !_installedPackageIds!.contains(id);
+
+  void _applyRussianServicePreset() {
+    setState(() {
+      _perAppMode = PerAppProxyMode.bypass;
+      _selectedApps.addAll(russianServiceApps.keys);
+
+      for (final id in russianServiceApps.keys) {
+        _catalog.putIfAbsent(id, () => _createCatalogEntry(id));
+      }
+
+      _index.rebuild();
+    });
+
+    if (_installed == null) _loadCatalog();
+  }
+
   Widget _appIcon(String id) => SizedBox.square(
         dimension: 32,
         child: FutureBuilder<Uint8List?>(
-          future: _icons.get(id),
+          future: _isUninstalledPresetApp(id) ? null : _icons.get(id),
           builder: (_, snapshot) {
             final icon = snapshot.data;
             if (icon == null || icon.isEmpty) {
@@ -133,9 +159,28 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
     final theme = Theme.of(context);
     final apps = _perAppMode == PerAppProxyMode.off
         ? const <VpnApplication>[]
-        : _index.visible(_query, _selectedOnly, _selectedApps.contains);
+        : _index
+            .visible(_query, _selectedOnly, _selectedApps.contains)
+            .where((app) =>
+                _selectedOnly ||
+                _query.isNotEmpty ||
+                !_isUninstalledPresetApp(app.id))
+            .toList(growable: false);
     return CustomScrollView(slivers: [
       SliverToBoxAdapter(child: _buildPerAppMode(context)),
+      if (_perAppMode == PerAppProxyMode.bypass ||
+          (_perAppMode == PerAppProxyMode.off && _selectedApps.isEmpty))
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: OutlinedButton.icon(
+              key: const ValueKey('android-russian-service-preset'),
+              onPressed: _applyRussianServicePreset,
+              icon: const Icon(Icons.playlist_add_rounded),
+              label: const Text('Шаблон: российские сервисы и банки'),
+            ),
+          ),
+        ),
       if (_perAppMode != PerAppProxyMode.off) ...[
         SliverToBoxAdapter(
           child: Column(children: [
@@ -181,6 +226,15 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
                         setState(() => _selectedOnly = value == true),
                   )),
             ]),
+            if (_selectedApps.any(_isUninstalledPresetApp))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'Неустановленные приложения сохранены. '
+                  'Их можно изменить через «Только выбранные» или поиск.',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
             if (_loadingCatalog) const LinearProgressIndicator(),
             if (_catalogFailed)
               const Text(
@@ -209,7 +263,11 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
               controlAffinity: ListTileControlAffinity.trailing,
               secondary: _appIcon(app.id),
               title: Text(app.name),
-              subtitle: app.id == app.name ? null : Text(app.id),
+              subtitle: _isUninstalledPresetApp(app.id)
+                  ? Text('${app.id} · не установлено')
+                  : app.id == app.name
+                      ? null
+                      : Text(app.id),
               value: selected,
               onChanged: (value) => setState(() {
                 _index.selectionChanged();
@@ -247,7 +305,8 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
         builder: (_) => _ApplicationRuleScreen(
             exclusions: widget.exclusions,
             rule: existing,
-            loadApplications: widget.loadApplications == null ? null : _applications),
+            loadApplications:
+                widget.loadApplications == null ? null : _applications),
       ),
     );
     if (!mounted || rule == null) return;
@@ -379,7 +438,8 @@ class _ApplicationRoutingScreenState extends State<ApplicationRoutingScreen> {
                         _perAppMode = value.single;
                         _changed = true;
                       });
-                      if (_perAppMode != PerAppProxyMode.off && _installed == null) {
+                      if (_perAppMode != PerAppProxyMode.off &&
+                          _installed == null) {
                         _loadCatalog();
                       }
                     },
