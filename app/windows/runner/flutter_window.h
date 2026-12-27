@@ -6,6 +6,7 @@
 #include <flutter/flutter_view_controller.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -39,10 +40,12 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<WindowsDeepLinkChannel> deep_link_channel_;
-  std::unique_ptr<WindowsVpnChannel> windows_vpn_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       startup_channel_;
   std::unique_ptr<QuickActionsChannel> quick_actions_channel_;
+  std::unique_ptr<WindowsVpnChannel> windows_vpn_channel_;
+  std::optional<bool> tray_reply_;
+  void ApplyExit(HWND hwnd, WindowExit::Action action);
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

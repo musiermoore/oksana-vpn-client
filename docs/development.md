@@ -68,6 +68,8 @@ flutter build apk --debug
 
 APK: `app/build/app/outputs/flutter-apk/app-debug.apk`. Gradle включает проверенные libXray и GeoIP/GeoSite. Release APK подпишите постоянным ключом вне Git. При переходе с debug-подписи на другой ключ Android может потребовать переустановку с потерей данных; не делайте это автоматически.
 
+Для проверки обновлений Android укажите при сборке `--dart-define=OKSANA_UPDATE_MANIFEST_URL=https://raw.githubusercontent.com/musiermoore/oksana-vpn-client/update-feed/platforms.json`. Отладочная сборка без этого параметра не проверяет канал Android. Для установки следующего официального APK поверх текущего требуется совпадение подписей. Для выпуска используйте штатный процесс GitHub Actions с постоянным ключом. Не распространяйте локальный тестовый APK как официальный.
+
 ### Конфигурация сборки
 
 Dart defines: `SUBSCRIPTION_ENDPOINT` (по умолчанию `/app` на connect.oksana1984.ru), `AUTH_API_BASE_URL` (по умолчанию `https://api.oksana1984.ru/api/v1`); `FREE_SUBSCRIPTION_FALLBACK` и `MAIN_SUBSCRIPTION_FALLBACK` — только доверенные HTTPS-адреса Oksana. Для обновлений `OKSANA_UPDATE_MANIFEST_URL` и `OKSANA_UPDATE_WINDOWS_SIGNER_SHA256`. Не помещайте токены или приватные ключи в defines, репозиторий, команды и отчёты.
@@ -146,6 +148,15 @@ macOS TUN показывает метаданные установленного
 
 Версия в pubspec: 0.2.2; вычисляемый release build number: 2003. Результат полного Flutter test на Windows после финальных исправлений: 166 успешно, 1 пропущен. Анализ Flutter: нет ошибок и предупреждений, остаются информационные замечания форматирования. Семь тестов release-скриптов прошли. Финальный APK 0.2.2 проверен в изолированном Android 14 API 34 без сети: запуск, гостевой экран, три режима, реальные иконки Calendar/Chrome, множественный выбор и фильтр выбранных, возврат исходной конфигурации без предупреждения, первоначально добавленная плитка доступна с надписью «Открыть VPN», журнал crash пуст. Реальный трафик VPN не проверялся. Собраны локальный Windows x64 Release (portable, версия EXE 0.2.2+2003) и Android universal debug (versionCode 2003, три ABI, проверена debug-подпись). Для публикации использовать только штатный процесс подписи, см. independent-platform-releases.md; локальные debug APK и неподписанные portable-сборки предназначены для разработки, не для production update feed. Описания релизов находятся в docs/releases/. Исторический релиз 0.2.2 предшествовал новой схеме тегов; при новых релизах все платформенные и общий теги версии должны соответствовать одному проверенному коммиту main. Публикация платформ независима.
 
-Windows update-only helper regression: from `app/` after configuring CMake, build `cmake --build build/windows/x64 --config Release --target oksana_helper_update_fixture` and execute `build/windows/x64/tests/Release/oksana_helper_update_fixture.exe` (adjust the CMake build directory if needed). The fixture uses a separate temporary named pipe, a synthetic live handle and no real VPN process, privileges, configuration or installed application. Run `flutter test --no-pub test/windows_update_handoff_test.dart test/app_update_service_test.dart` for readiness and fail-closed checks.
+Windows idle helper and tray regression: from `app/` with CMake configured, run:
+
+```powershell
+cmake --build build/windows/x64 --config Release --target oksana_helper_update_fixture oksana_tray_exit_fixture
+.\build\windows\x64\tests\Release\oksana_helper_update_fixture.exe
+.\build\windows\x64\tests\Release\oksana_tray_exit_fixture.exe
+flutter test --no-pub test/windows_update_handoff_test.dart test/app_update_service_test.dart test/app_update_checker_test.dart
+```
+
+The fixtures use synthetic handles, a private pipe, temporary processes and a message-only window. Check disconnect/reuse, a delayed exit after acknowledgement, denial, busy/foreign servers, timeouts, double Quit, a racing connect, updater handoff and replacement of a locked temporary helper. For a test installation, verify setup and removal refuse a locked client before copying or deleting any files. Keep the system VPN and real installation out of these tests.
 
 Для macOS 13+ проверьте `SMAppService.mainApp` на отдельной тестовой учётной записи: включение/выключение, ручное изменение системного объекта входа, запуск одного окна после входа без VPN. macOS 12 должна показывать недоступность. Не считайте Dart-тест доказательством реального запуска macOS.

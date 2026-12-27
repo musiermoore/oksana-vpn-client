@@ -25,6 +25,7 @@ add_executable(${BINARY_NAME} WIN32
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})
+target_compile_options(${BINARY_NAME} PRIVATE /utf-8)
 
 # Add preprocessor definitions for the build version.
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION=\"${FLUTTER_VERSION}\"")
@@ -112,7 +113,19 @@ set_target_properties(oksana_startup_fixture PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
 )
 
-# Isolated non-elevated fixture for the helper's update-only idle exit.
+# Run from Inno's temporary directory before the app DLLs are installed.
+add_executable(oksana_maintenance "maintenance.cpp")
+apply_standard_settings(oksana_maintenance)
+target_compile_definitions(oksana_maintenance PRIVATE NOMINMAX)
+target_link_libraries(oksana_maintenance PRIVATE advapi32.lib)
+# This Flutter project enables CMake policies after project() (CMP0091 OLD).
+target_compile_options(oksana_maintenance PRIVATE /MT$<$<CONFIG:Debug>:d>)
+set_target_properties(oksana_maintenance PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/runner"
+)
+add_dependencies(${BINARY_NAME} oksana_maintenance)
+
+# Isolated non-elevated fixture for idle exit.
 add_executable(oksana_helper_update_fixture EXCLUDE_FROM_ALL
   "tests/windows_helper_update_fixture.cpp"
 )
@@ -122,5 +135,15 @@ target_link_libraries(oksana_helper_update_fixture PRIVATE
   advapi32.lib crypt32.lib iphlpapi.lib user32.lib
 )
 set_target_properties(oksana_helper_update_fixture PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+)
+
+add_executable(oksana_tray_exit_fixture EXCLUDE_FROM_ALL
+  "tests/tray_exit_fixture.cpp"
+)
+apply_standard_settings(oksana_tray_exit_fixture)
+target_compile_definitions(oksana_tray_exit_fixture PRIVATE NOMINMAX)
+target_link_libraries(oksana_tray_exit_fixture PRIVATE advapi32.lib ole32.lib user32.lib)
+set_target_properties(oksana_tray_exit_fixture PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
 )

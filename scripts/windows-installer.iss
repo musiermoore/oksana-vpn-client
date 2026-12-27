@@ -28,7 +28,8 @@ UninstallDisplayIcon={app}\oksana_vpn_desktop.exe
 DisableProgramGroupPage=yes
 
 [Files]
-Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BundleDir}\oksana_maintenance.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BundleDir}\*"; Excludes: "oksana_maintenance.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\Oksana VPN"; Filename: "{app}\oksana_vpn_desktop.exe"
@@ -45,6 +46,29 @@ const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   OwnerKey = 'Software\Oksana VPN\Startup';
   ValueName = 'Oksana VPN';
+
+  BusyMessage = 'Disconnect VPN and quit Oksana VPN from the tray. Close programs using the installation folder and retry. If an older helper remains, restart Windows after disconnecting and retry before reconnecting.';
+
+function FilesReady(Guard: String): Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(Guard, '"' + ExpandConstant('{app}') + '"', ExpandConstant('{tmp}'),
+                 SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := BusyMessage;
+  ExtractTemporaryFile('oksana_maintenance.exe');
+  if FilesReady(ExpandConstant('{tmp}\oksana_maintenance.exe')) then Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := FilesReady(ExpandConstant('{app}\oksana_maintenance.exe'));
+  if not Result then SuppressibleMsgBox(BusyMessage, mbError, MB_OK, IDOK);
+end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var

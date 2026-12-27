@@ -1,10 +1,11 @@
 package ru.oksana1984.oksana_vpn_desktop
 
 import android.app.PendingIntent
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -42,16 +43,16 @@ internal object QuickActionsBridge {
                     }
                     else -> { result.notImplemented(); return@setMethodCallHandler }
                 }
-                QuickActionsTile.refresh(activity)
+                QuickActionsTile.refresh()
             }
         }
-        QuickActionsTile.refresh(activity)
+        QuickActionsTile.refresh()
     }
 
     fun unregister(activity: MainActivity) {
         if (owner !== activity) return
         unregisterCurrent()
-        QuickActionsTile.refresh(activity)
+        QuickActionsTile.refresh()
     }
 
     private fun unregisterCurrent() {
@@ -101,20 +102,48 @@ internal object QuickActionsBridge {
 
 class QuickActionsTile : TileService() {
     companion object {
-        fun refresh(context: Context) {
-            runCatching { requestListeningState(context, ComponentName(context, QuickActionsTile::class.java)) }
+        private val main = Handler(Looper.getMainLooper())
+        private var listeningTile: QuickActionsTile? = null
+        private val renderPending = Runnable { listeningTile?.renderTile() }
+
+        // Standard-mode tiles are bound while visible. Render the latest native
+        // state on the main thread rather than relying on an active-mode rebind.
+        fun refresh() {
+            main.removeCallbacks(renderPending)
+            main.post(renderPending)
         }
     }
 
     override fun onTileAdded() {
         super.onTileAdded()
         renderTile()
-        refresh(this)
     }
 
     override fun onStartListening() {
         super.onStartListening()
+        listeningTile = this
+        // Reopening the shade must recover the latest native state even if
+        // changes happened while the service was not bound.
         renderTile()
+    }
+
+    override fun onStopListening() {
+        clearListener()
+        super.onStopListening()
+    }
+
+    override fun onTileRemoved() {
+        clearListener()
+        super.onTileRemoved()
+    }
+
+    override fun onDestroy() {
+        clearListener()
+        super.onDestroy()
+    }
+
+    private fun clearListener() {
+        if (listeningTile === this) listeningTile = null
     }
 
     private fun renderTile() {

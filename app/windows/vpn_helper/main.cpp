@@ -198,7 +198,7 @@ DWORD HandleRequest(HANDLE pipe) {
   BYTE command = 0;
   uint32_t length = 0;
   if (!ReadExact(pipe, &command, sizeof(command)) || !ReadExact(pipe, &length, sizeof(length)) || length > kMaximumPayload) return 0;
-  // Update shutdown is a payload-free fixed operation. It never stops Xray.
+  // Idle shutdown is a payload-free fixed operation. It never stops Xray.
   if (command == 4 && length != 0) {
     const BYTE rejected = 0;
     WriteExact(pipe, &rejected, sizeof(rejected));
@@ -229,7 +229,7 @@ DWORD HandleRequest(HANDLE pipe) {
     result = !IsRunning() ? 1 : TunnelAdapterIsUp() ? 2 : 0;
   }
   // An idle helper is retained for ordinary reconnects; only the explicit
-  // updater handshake can retire it. A live or unobservable Xray handle
+  // idle exit handshake can retire it. A live or unobservable Xray handle
   // prevents shutdown. Acknowledgement is flushed before leaving the pipe.
   else if (command == 4 && g_xray == nullptr) result = 1;
   const bool replied = WriteExact(pipe, &result, sizeof(result));
@@ -270,13 +270,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         1, 64, 64, 0, &security);
     if (pipe == INVALID_HANDLE_VALUE) break;
     const BOOL connected = ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
-    const bool exit_for_update =
+    const bool exit_requested =
         connected && ClientMatchesCurrentUser(pipe) && HandleRequest(pipe) == 2;
     FlushFileBuffers(pipe);
     DisconnectNamedPipe(pipe);
     CloseHandle(pipe);
     CloseExitedProcess();
-    if (exit_for_update) break;
+    if (exit_requested) break;
   }
   StopXray();
   DeleteFileW((g_data / L"profile.json").c_str());

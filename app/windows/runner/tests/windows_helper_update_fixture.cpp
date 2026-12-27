@@ -52,6 +52,8 @@ int main() {
   CloseHandle(live);
   if (!active_rejected || !still_live) return 2;
   if (!Exercise(4, 1, nullptr, 0, 1)) return 3;
+  // Ordinary stop must leave this same server available for reconnect.
+  if (!Exercise(2, 0, nullptr, 1, 1)) return 6;
   if (!Exercise(3, 0, nullptr, 1, 1)) return 4;
   if (!Exercise(4, 0, nullptr, 1, 2)) return 5;
   std::cout << "Idle helper exit fixture passed; running/malformed requests rejected\n";

@@ -108,26 +108,35 @@ class WindowsVpnRuntime
     if (!runtime.supports(mode)) {
       throw const VpnRuntimeException('Этот режим VPN сейчас недоступен.');
     }
-    await _activeChanges?.cancel();
-    _active = runtime;
-    _snapshot = runtime.snapshot;
-    _activeChanges = runtime.changes.listen((value) {
-      _snapshot = value;
-      if (value.phase == VpnRuntimePhase.disconnected) _active = null;
-      _publish();
-    });
-    _publish();
+    // Proxy starts outside the native TUN queue. Cover both manual and
+    // recovery connects with the same window-thread exit reservation.
+    if (await _catalog.invokeMethod<bool>('beginVpnStart') != true) {
+      throw const VpnRuntimeException('Выполняется выход из Oksana VPN.');
+    }
     try {
-      await runtime.connect(
-        profile,
-        mode,
-        routingSettings: routingSettings,
-        globalDnsSettings: globalDnsSettings,
-        localSocksAuthSettings: localSocksAuthSettings,
-      );
-    } finally {
+      await _activeChanges?.cancel();
+      _active = runtime;
       _snapshot = runtime.snapshot;
+      _activeChanges = runtime.changes.listen((value) {
+        _snapshot = value;
+        if (value.phase == VpnRuntimePhase.disconnected) _active = null;
+        _publish();
+      });
       _publish();
+      try {
+        await runtime.connect(
+          profile,
+          mode,
+          routingSettings: routingSettings,
+          globalDnsSettings: globalDnsSettings,
+          localSocksAuthSettings: localSocksAuthSettings,
+        );
+      } finally {
+        _snapshot = runtime.snapshot;
+        _publish();
+      }
+    } finally {
+      await _catalog.invokeMethod<void>('endVpnStart');
     }
   }
 

@@ -194,7 +194,7 @@ class MainActivity : FlutterActivity() {
                 if (request != null && expiresAt != null) {
                     val quickConnectId = call.argument<String>("quickConnectId")
                         ?.takeIf { it.length in 1..128 && it.all { c -> c.isLetterOrDigit() || c == '-' || c == '_' } }
-                    OksanaVpnService.prepareQuickConnect(this, request.copy(quickConnectId = quickConnectId), expiresAt)
+                    OksanaVpnService.prepareQuickConnect(request.copy(quickConnectId = quickConnectId), expiresAt)
                     result.success(null)
                 } else {
                     OksanaVpnService.invalidateQuickConnect()
@@ -203,7 +203,7 @@ class MainActivity : FlutterActivity() {
             }
             "invalidateQuickConnect" -> {
                 OksanaVpnService.invalidateQuickConnect()
-                QuickActionsTile.refresh(this)
+                QuickActionsTile.refresh()
                 result.success(null)
             }
             "start" -> requestVpn(call, result)

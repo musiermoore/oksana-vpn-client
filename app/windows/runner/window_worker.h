@@ -37,6 +37,9 @@ class WindowWorker {
     state_->ready.notify_one();
   }
 
+  // pending_ is owned by the UI thread through delivery of each reply.
+  bool Idle() const { return pending_.empty(); }
+
   bool Submit(std::string key, Work work, Callback callback) {
     auto existing = pending_.find(key);
     if (existing != pending_.end()) {

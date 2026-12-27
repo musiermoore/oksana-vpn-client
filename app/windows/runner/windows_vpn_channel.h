@@ -5,15 +5,19 @@
 #include <flutter/flutter_engine.h>
 #include <flutter/method_channel.h>
 
+#include <functional>
 #include <memory>
 #include "window_worker.h"
+#include "window_exit.h"
 
 inline constexpr UINT kVpnReply = WM_APP + 45;
 inline constexpr UINT kCatalogReply = WM_APP + 46;
 
 class WindowsVpnChannel {
  public:
-  explicit WindowsVpnChannel(flutter::FlutterEngine* engine, HWND window);
+  explicit WindowsVpnChannel(flutter::FlutterEngine* engine, HWND window,
+                             WindowExit& exit_gate);
+  bool ReleaseForTray(std::function<void(bool)> done);
   void Drain(UINT message);
   ~WindowsVpnChannel();
   void NotifySystemThemeChanged();
@@ -36,6 +40,7 @@ class WindowsVpnChannel {
     }
   };
   using Result = flutter::MethodResult<flutter::EncodableValue>;
+  WindowExit& exit_gate_;
   WindowWorker<Reply> transport_;
   WindowWorker<Reply> catalog_;
   unsigned long long next_request_ = 0;

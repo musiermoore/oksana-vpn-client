@@ -89,7 +89,7 @@ std::wstring QuickActionsChannel::StatusText() const {
 }
 
 std::optional<std::string> QuickActionsChannel::CurrentAction() const {
-  if (!ready_ || exit_request_ != ExitReason::kNone) return std::nullopt;
+  if (!ready_ || exit_request_.pending()) return std::nullopt;
   if (phase_ == "running") return "disconnect";
   if (can_connect_ && (phase_ == "disconnected" || phase_ == "error")) {
     return "connect";
@@ -128,19 +128,23 @@ bool QuickActionsChannel::CanCloseForUpdate() const {
 }
 
 bool QuickActionsChannel::PostExitRequest(ExitReason reason) {
-  if (exit_request_ != ExitReason::kNone) return false;
-  exit_request_ = reason;
+  if (!exit_request_.Reserve(reason)) return false;
   if (PostMessageW(window_, kRunRequestedExit, 0, 0)) return true;
-  exit_request_ = ExitReason::kNone;
+  exit_request_.Reset();
+  if (reason == ExitReason::kTray) {
+    OpenWindow();
+    MessageBoxW(window_, L"Не удалось начать выход. Повторите попытку.",
+                L"Oksana VPN", MB_OK | MB_ICONWARNING);
+  }
   return false;
 }
 
-bool QuickActionsChannel::ConsumeExitRequest() {
-  const auto reason = exit_request_;
-  exit_request_ = ExitReason::kNone;
-  if (reason == ExitReason::kTray) return CanTrayQuit();
-  if (reason == ExitReason::kUpdate) return CanCloseForUpdate();
-  return false;
+WindowExit::Action QuickActionsChannel::BeginExit() {
+  return exit_request_.Begin(CanTrayQuit(), CanCloseForUpdate());
+}
+
+WindowExit::Action QuickActionsChannel::FinishExit(bool absent) {
+  return exit_request_.Finish(absent, CanTrayQuit());
 }
 
 void QuickActionsChannel::ShowMenu() {
@@ -154,7 +158,7 @@ void QuickActionsChannel::ShowMenu() {
               phase_ == "running" ? L"\u041e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u044c" : L"\u041f\u043e\u0434\u043a\u043b\u044e\u0447\u0438\u0442\u044c");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, kOpen, L"\u041e\u0442\u043a\u0440\u044b\u0442\u044c Oksana VPN");
-  const bool can_quit = CanTrayQuit();
+  const bool can_quit = !exit_request_.pending() && CanTrayQuit();
   AppendMenuW(menu, MF_STRING | (can_quit ? MF_ENABLED : MF_GRAYED), kQuit,
               can_quit ? L"\u0412\u044b\u0445\u043e\u0434"
                        : L"\u0412\u044b\u0445\u043e\u0434 (\u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u043e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u0435 VPN)");

@@ -1,6 +1,7 @@
 #ifndef RUNNER_QUICK_ACTIONS_CHANNEL_H_
 #define RUNNER_QUICK_ACTIONS_CHANNEL_H_
 
+#include "window_exit.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <flutter/flutter_engine.h>
@@ -20,10 +21,12 @@ class QuickActionsChannel {
   std::optional<LRESULT> HandleMessage(UINT message, WPARAM wparam,
                                         LPARAM lparam);
   bool HasIcon() const { return icon_added_; }
-  bool ConsumeExitRequest();
+  WindowExit::Action BeginExit();
+  WindowExit::Action FinishExit(bool absent);
+  WindowExit& exit_gate() { return exit_request_; }
 
  private:
-  enum class ExitReason { kNone, kTray, kUpdate };
+  using ExitReason = WindowExit::Reason;
 
   bool CanTrayQuit() const;
   bool CanCloseForUpdate() const;
@@ -42,7 +45,7 @@ class QuickActionsChannel {
   bool ever_ready_ = false;
   bool can_connect_ = false;
   bool can_quit_ = false;
-  ExitReason exit_request_ = ExitReason::kNone;
+  WindowExit exit_request_;
   std::string phase_ = "disconnected";
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
 };

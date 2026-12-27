@@ -96,8 +96,10 @@ class OksanaVpnService : VpnService() {
                 stage?.let { put("stage", it) }
                 if (userInitiated) put("userInitiated", true)
             }
+            // Starting can be published before the service exists, and the
+            // final error after it is destroyed. Both must refresh the tile.
+            QuickActionsTile.refresh()
             onStateChanged?.invoke(snapshot)
-            instance?.let { runCatching { QuickActionsTile.refresh(it) } }
         }
 
         internal fun start(context: Context, request: VpnRequest, result: MethodChannel.Result) {
@@ -126,10 +128,9 @@ class OksanaVpnService : VpnService() {
         // place this payload in an Intent, persist it, or use it for automatic start.
         private data class Prepared(val request: VpnRequest, val wallExpiry: Long, val elapsedExpiry: Long)
         private var prepared: Prepared? = null
-        private var preparedContext: Context? = null
         private val expirePrepared = Runnable { invalidateQuickConnect() }
 
-        internal fun prepareQuickConnect(context: Context, request: VpnRequest, expiresAt: Long) {
+        internal fun prepareQuickConnect(request: VpnRequest, expiresAt: Long) {
             invalidateQuickConnect()
             val now = System.currentTimeMillis()
             val ttl = (expiresAt - now).coerceIn(0L, 12 * 60 * 60 * 1000L)
@@ -138,17 +139,15 @@ class OksanaVpnService : VpnService() {
                 (request.geoIp?.size ?: 0) > 32 * 1024 * 1024 ||
                 (request.geoSite?.size ?: 0) > 32 * 1024 * 1024) return
             prepared = Prepared(request, expiresAt, SystemClock.elapsedRealtime() + ttl)
-            preparedContext = context.applicationContext
             main.postDelayed(expirePrepared, ttl)
-            QuickActionsTile.refresh(context)
+            QuickActionsTile.refresh()
         }
 
         internal fun invalidateQuickConnect() {
             main.removeCallbacks(expirePrepared)
+            val hadPrepared = prepared != null
             prepared = null
-            val context = preparedContext
-            preparedContext = null
-            context?.let { QuickActionsTile.refresh(it) }
+            if (hadPrepared) QuickActionsTile.refresh()
         }
 
         internal fun hasPreparedQuickConnect(): Boolean {

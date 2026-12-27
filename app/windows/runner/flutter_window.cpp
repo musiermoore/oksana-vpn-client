@@ -38,10 +38,10 @@ bool FlutterWindow::OnCreate() {
   deep_link_channel_ = std::make_unique<WindowsDeepLinkChannel>(
       flutter_controller_->engine(), command_line_arguments_,
       protocol_registered_);
-  windows_vpn_channel_ =
-      std::make_unique<WindowsVpnChannel>(flutter_controller_->engine(), GetHandle());
   quick_actions_channel_ = std::make_unique<QuickActionsChannel>(
       flutter_controller_->engine(), GetHandle());
+  windows_vpn_channel_ = std::make_unique<WindowsVpnChannel>(
+      flutter_controller_->engine(), GetHandle(), quick_actions_channel_->exit_gate());
   startup_channel_ = CreateStartupChannel(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
@@ -59,14 +59,32 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   startup_channel_.reset();
+  windows_vpn_channel_.reset();
   quick_actions_channel_.reset();
   deep_link_channel_.reset();
-  windows_vpn_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
 
   Win32Window::OnDestroy();
+}
+
+namespace {
+constexpr UINT kFinishTrayExit = WM_APP + 47;
+}
+
+void FlutterWindow::ApplyExit(HWND hwnd, WindowExit::Action action) {
+  if (action == WindowExit::Action::kClose) {
+    SaveWindowSize(hwnd);
+    DestroyWindow(hwnd);
+  } else if (action == WindowExit::Action::kRetry) {
+    RestoreAndFocus(hwnd);
+    MessageBoxW(hwnd,
+        L"Не удалось подтвердить завершение помощника VPN. Проверьте, что VPN "
+        L"отключён, и снова выберите «Выход» в трее. Если ошибка повторяется, "
+        L"перезагрузите Windows после отключения VPN.",
+        L"Oksana VPN", MB_OK | MB_ICONWARNING);
+  }
 }
 
 LRESULT
@@ -77,6 +95,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case kVpnReply:
     case kCatalogReply:
       if (windows_vpn_channel_) windows_vpn_channel_->Drain(message);
+      // The callback only stores the outcome. Never destroy the worker in Drain.
+      if (tray_reply_ && !PostMessageW(hwnd, kFinishTrayExit, 0, 0)) {
+        tray_reply_.reset();
+        ApplyExit(hwnd, quick_actions_channel_->FinishExit(false));
+      }
       return 0;
     case kActivateExistingWindow:
       RestoreAndFocus(hwnd);
@@ -104,11 +127,22 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         ShowWindow(hwnd, SW_MINIMIZE);
       }
       return 0;
-    case kRunRequestedExit:
-      if (quick_actions_channel_ &&
-          quick_actions_channel_->ConsumeExitRequest()) {
-        SaveWindowSize(hwnd);
-        DestroyWindow(hwnd);
+    case kRunRequestedExit: {
+      if (!quick_actions_channel_) return 0;
+      auto action = quick_actions_channel_->BeginExit();
+      if (action == WindowExit::Action::kRelease) {
+        if (windows_vpn_channel_ && windows_vpn_channel_->ReleaseForTray(
+                [this](bool absent) { tray_reply_ = absent; })) return 0;
+        action = quick_actions_channel_->FinishExit(false);
+      }
+      ApplyExit(hwnd, action);
+      return 0;
+    }
+    case kFinishTrayExit:
+      if (quick_actions_channel_ && tray_reply_) {
+        const bool absent = *tray_reply_;
+        tray_reply_.reset();
+        ApplyExit(hwnd, quick_actions_channel_->FinishExit(absent));
       }
       return 0;
     case WM_EXITSIZEMOVE:

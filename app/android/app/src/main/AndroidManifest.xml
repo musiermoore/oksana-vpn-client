@@ -67,7 +67,7 @@
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
-            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
+            <!-- Standard listening mode: synchronize on every visible shade binding. -->
         </service>
         <service android:name=".XrayProbeService" android:exported="false" android:process=":probe" />
         <provider
