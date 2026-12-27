@@ -24,6 +24,7 @@ import '../services/profile_ping_service.dart';
 import '../services/fastest_profile_selector.dart';
 import '../services/connection_recovery_scheduler.dart';
 import '../services/current_connection_checker.dart';
+import '../services/desktop_network_monitor.dart';
 import '../services/subscription_fallback.dart';
 import '../services/subscription_profile_cache.dart';
 import '../services/profile_import_parser.dart';
@@ -97,6 +98,7 @@ class VpnHomeScreen extends StatefulWidget {
     this.initialTab = 0,
     this.runtime,
     this.connectionChecker,
+    this.desktopNetworkMonitor,
     this.subscriptionApi,
     this.subscriptionStore = const SubscriptionStore(),
     this.authApi,
@@ -116,6 +118,7 @@ class VpnHomeScreen extends StatefulWidget {
   final int initialTab;
   final VpnRuntime? runtime;
   final CurrentConnectionChecker? connectionChecker;
+  final DesktopNetworkMonitor? desktopNetworkMonitor;
   final SubscriptionApi? subscriptionApi;
   final SubscriptionStore subscriptionStore;
   final AuthApi? authApi;
@@ -164,6 +167,15 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   String? _intendedSubscriptionKey;
   SubscriptionProfile? _intendedProfile;
   Timer? _healthTimer;
+  late final DesktopNetworkMonitor? _desktopNetworkMonitor =
+      widget.desktopNetworkMonitor ??
+          (widget.runtime == null && (Platform.isWindows || Platform.isMacOS)
+              ? DesktopNetworkMonitor()
+              : null);
+  Timer? _desktopNetworkTimer;
+  bool _desktopNetworkSampling = false;
+  bool _desktopNetworkRecovery = false;
+  bool _desktopNetworkOnline = true;
   bool _healthChecking = false;
   int _healthFailures = 0;
   DateTime? _lastHealthCheck;
@@ -277,6 +289,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       _clearConnectionIntent();
     }
     if (state.phase == VpnRuntimePhase.starting &&
+        !state.networkRecovering &&
         state.quickConnectId != null) {
       final prepared = _preparedAndroidConnection;
       _startingAndroidConnection =
@@ -315,8 +328,10 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     } else if (state.phase == VpnRuntimePhase.running) {
       if (_connectionDesired && phaseChanged) {
         _recovery.success();
+        _desktopNetworkRecovery = false;
         _healthFailures = 0;
         _scheduleHealthMonitoring();
+        _startDesktopNetworkMonitoring();
       }
       setState(() {
         _lastDiagnostic = null;
@@ -1322,6 +1337,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     }
     _intentGeneration++;
     _connectionDesired = true;
+    _desktopNetworkRecovery = false;
+    _desktopNetworkOnline = true;
+    _desktopNetworkMonitor?.reset();
     _intendedSubscriptionKey = _activeSubscriptionKey;
     _intendedProfile = profile;
     _recovery.arm();
@@ -1344,6 +1362,11 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     _recovery.disarm();
     _healthTimer?.cancel();
     _healthTimer = null;
+    _desktopNetworkTimer?.cancel();
+    _desktopNetworkTimer = null;
+    _desktopNetworkMonitor?.reset();
+    _desktopNetworkRecovery = false;
+    _desktopNetworkOnline = true;
     _healthFailures = 0;
   }
 
@@ -1429,7 +1452,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       return;
     }
     final phase = _runtime.snapshot.phase;
-    if (phase == VpnRuntimePhase.running ||
+    if (_runtime.snapshot.networkRecovering ||
+        phase == VpnRuntimePhase.running ||
         (_connectionDesired &&
             (_recovery.pending || _choosingFastest || _recoveringConnection))) {
       await _stopConnection();
@@ -1496,7 +1520,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
   void _scheduleRecovery({bool immediate = false}) {
     if (!mounted ||
         !_connectionDesired ||
-        !_effectivePreferences.policy.recoveryEnabled ||
+        (!_effectivePreferences.policy.recoveryEnabled &&
+            !_desktopNetworkRecovery) ||
+        (_desktopNetworkRecovery && !_desktopNetworkOnline) ||
         _connectionOperation ||
         _switchingServer) return;
     final state = _runtime.snapshot;
@@ -1523,7 +1549,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     if (!_validIntent(generation) ||
         _connectionOperation ||
         _switchingServer ||
-        !_effectivePreferences.policy.recoveryEnabled) return;
+        (!_effectivePreferences.policy.recoveryEnabled &&
+            !_desktopNetworkRecovery) ||
+        (_desktopNetworkRecovery && !_desktopNetworkOnline)) return;
     final state = _runtime.snapshot;
     if (state.phase != VpnRuntimePhase.error &&
         state.phase != VpnRuntimePhase.disconnected) return;
@@ -1544,7 +1572,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       });
     try {
       SubscriptionProfile? profile;
-      if (_effectivePreferences.policy.failover &&
+      if (!_desktopNetworkRecovery &&
+          _effectivePreferences.policy.failover &&
           _runtime is VpnConnectivityProbe) {
         final alternatives =
             candidates.where((p) => p.favoriteKey != old?.favoriteKey).toList();
@@ -1552,7 +1581,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
         profile = ranked.firstOrNull;
       }
       if (!_validIntent(generation)) return;
-      if (profile == null && _effectivePreferences.policy.reconnect) {
+      if (profile == null &&
+          (_desktopNetworkRecovery || _effectivePreferences.policy.reconnect)) {
         profile = candidates
             .where((p) => p.favoriteKey == old?.favoriteKey)
             .firstOrNull;
@@ -1579,6 +1609,52 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     }
   }
 
+  void _startDesktopNetworkMonitoring() {
+    if (_desktopNetworkMonitor == null || _desktopNetworkTimer != null) return;
+    _desktopNetworkTimer = Timer.periodic(const Duration(seconds: 5),
+        (_) => unawaited(_pollDesktopNetwork()));
+    unawaited(_pollDesktopNetwork());
+  }
+
+  Future<void> _pollDesktopNetwork() async {
+    final monitor = _desktopNetworkMonitor;
+    if (monitor == null || !_connectionDesired || _desktopNetworkSampling) {
+      return;
+    }
+
+    final generation = _intentGeneration;
+    _desktopNetworkSampling = true;
+    try {
+      final change = await monitor.sample();
+      if (!_validIntent(generation)) return;
+      if (change == DesktopNetworkChange.offline) {
+        _desktopNetworkOnline = false;
+        return;
+      }
+      if (change == DesktopNetworkChange.changed) {
+        _desktopNetworkOnline = true;
+        _desktopNetworkRecovery = true;
+        _healthFailures = 0;
+        _lastHealthCheck = null;
+      }
+      if (!_desktopNetworkRecovery ||
+          !_desktopNetworkOnline ||
+          AppUpdateService.instance.updateInProgress) {
+        return;
+      }
+
+      final phase = _runtime.snapshot.phase;
+      if (phase == VpnRuntimePhase.running) {
+        await _checkConnectionHealth(networkHandoff: true);
+      } else if (phase == VpnRuntimePhase.error ||
+          phase == VpnRuntimePhase.disconnected) {
+        _scheduleRecovery(immediate: true);
+      }
+    } finally {
+      _desktopNetworkSampling = false;
+    }
+  }
+
   void _scheduleHealthMonitoring() {
     _healthTimer?.cancel();
     _healthTimer = null;
@@ -1588,18 +1664,19 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
         (_) => unawaited(_checkConnectionHealth()));
   }
 
-  Future<void> _checkConnectionHealth() async {
+  Future<void> _checkConnectionHealth({bool networkHandoff = false}) async {
     if (!mounted ||
         AppUpdateService.instance.updateInProgress ||
         !_connectionDesired ||
-        !_effectivePreferences.policy.recoveryEnabled ||
+        (!_effectivePreferences.policy.recoveryEnabled && !networkHandoff) ||
         _healthChecking ||
         _connectionOperation ||
         _switchingServer ||
         _pinging ||
         _runtime.snapshot.phase != VpnRuntimePhase.running) return;
     final generation = _intentGeneration;
-    if (_lastHealthCheck != null &&
+    if (!networkHandoff &&
+        _lastHealthCheck != null &&
         DateTime.now().difference(_lastHealthCheck!) <
             const Duration(seconds: 10)) return;
     _lastHealthCheck = DateTime.now();
@@ -1610,9 +1687,14 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
           _intendedProfile,
           _runtime.snapshot,
           Uri.parse(_effectivePreferences.httpTarget));
-      if (!_validIntent(generation) || healthy == null) return;
+      if (!_validIntent(generation)) return;
+      if (healthy == null) {
+        if (networkHandoff) _desktopNetworkRecovery = false;
+        return;
+      }
       if (healthy) {
         _healthFailures = 0;
+        if (networkHandoff) _desktopNetworkRecovery = false;
         return;
       }
       if (++_healthFailures < 2) return;
@@ -1623,7 +1705,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       // down a running route, prove that at least one permitted profile works.
       final candidates = _subscriptionSets()[_intendedSubscriptionKey] ??
           const <SubscriptionProfile>[];
-      final checkCandidates = _effectivePreferences.policy.failover
+      if (_subscriptionExpired(_intendedSubscriptionKey)) return;
+      final checkCandidates =
+          !networkHandoff && _effectivePreferences.policy.failover
           ? candidates
           : candidates
               .where((p) => p.favoriteKey == _intendedProfile?.favoriteKey)
@@ -1631,6 +1715,8 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
       final ranked = await _rankProfiles(List.of(checkCandidates), generation);
       if (ranked.isEmpty ||
           !_validIntent(generation) ||
+          (networkHandoff && !_desktopNetworkOnline) ||
+          AppUpdateService.instance.updateInProgress ||
           _connectionOperation ||
           _switchingServer) return;
       _connectionOperation = true;
@@ -1730,6 +1816,7 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
     if (state != AppLifecycleState.resumed) return;
     _publishQuickActions();
     if (!_connectionDesired) return;
+    unawaited(_pollDesktopNetwork());
     final phase = _runtime.snapshot.phase;
     if (phase == VpnRuntimePhase.running) {
       unawaited(_checkConnectionHealth());
@@ -2826,12 +2913,13 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                     _PowerControl(
                       phase:
                           _preparing ? VpnRuntimePhase.starting : state.phase,
-                      enabled: !isBusy &&
-                          ((_recoveringConnection && _connectionDesired) ||
-                              (!_switchingServer &&
-                                  !_pinging &&
-                                  canConnect &&
-                                  (isRunning || _selectedProfile != null))),
+                      enabled: state.networkRecovering ||
+                          (!isBusy &&
+                              ((_recoveringConnection && _connectionDesired) ||
+                                  (!_switchingServer &&
+                                      !_pinging &&
+                                      canConnect &&
+                                      (isRunning || _selectedProfile != null)))),
                       onPressed: _toggleConnection,
                       size: 152,
                     ),
@@ -3012,7 +3100,9 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
 
   String _connectionHeadline(VpnRuntimeSnapshot state) {
     if (_choosingFastest) return 'Выбираем быстрый сервер…';
-    if (_recovery.pending || _recoveringConnection) return 'Переподключение…';
+    if (state.networkRecovering || _recovery.pending || _recoveringConnection) {
+      return 'Переподключение…';
+    }
     if (_preparing && state.phase != VpnRuntimePhase.starting) {
       return 'Подготовка подключения…';
     }
@@ -3059,12 +3149,13 @@ class _VpnHomeScreenState extends State<VpnHomeScreen>
                         child: _PowerControl(
                       phase:
                           _preparing ? VpnRuntimePhase.starting : state.phase,
-                      enabled: !isBusy &&
-                          ((_recoveringConnection && _connectionDesired) ||
-                              (!_switchingServer &&
-                                  !_pinging &&
-                                  canConnect &&
-                                  (isRunning || _selectedProfile != null))),
+                      enabled: state.networkRecovering ||
+                          (!isBusy &&
+                              ((_recoveringConnection && _connectionDesired) ||
+                                  (!_switchingServer &&
+                                      !_pinging &&
+                                      canConnect &&
+                                      (isRunning || _selectedProfile != null)))),
                       onPressed: _toggleConnection,
                     )),
                     const SizedBox(height: 12),

@@ -56,13 +56,38 @@ internal object XrayBridge {
             return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         }
-        manager.activeNetwork?.takeIf(::isPhysical)?.let { return it }
+        val active = manager.activeNetwork
+        active?.takeIf(::isPhysical)?.let { return it }
+        val activeCapabilities = active?.let(manager::getNetworkCapabilities)
+        val physicalTransports = listOf(
+            NetworkCapabilities.TRANSPORT_ETHERNET,
+            NetworkCapabilities.TRANSPORT_WIFI,
+            NetworkCapabilities.TRANSPORT_CELLULAR,
+        )
         @Suppress("DEPRECATION")
         val networks = manager.allNetworks.filter(::isPhysical)
-        return networks.firstOrNull {
-            manager.getNetworkCapabilities(it)
-                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        } ?: networks.firstOrNull()
+        // The VPN can itself be activeNetwork. Prefer a validated physical
+        // default, then a validated wired/Wi-Fi path over standby cellular.
+        return networks.maxWithOrNull(compareBy<Network> {
+            val capabilities = manager.getNetworkCapabilities(it)
+            capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        }.thenBy {
+            val capabilities = manager.getNetworkCapabilities(it)
+            // VPN capabilities can carry the transport of its default
+            // underlying network, even while both Wi-Fi and cellular exist.
+            physicalTransports.any { transport ->
+                activeCapabilities?.hasTransport(transport) == true &&
+                    capabilities?.hasTransport(transport) == true
+            }
+        }.thenBy {
+            val capabilities = manager.getNetworkCapabilities(it)
+            when {
+                capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> 3
+                capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> 2
+                capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> 1
+                else -> 0
+            }
+        }.thenBy { it.networkHandle })
     }
 }
 

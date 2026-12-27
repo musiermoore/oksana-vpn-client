@@ -122,13 +122,14 @@ class QuickActionsTile : TileService() {
         val tile = qsTile ?: return
         tile.state = when (state) {
             "running" -> Tile.STATE_ACTIVE
-            "starting", "stopping" -> Tile.STATE_UNAVAILABLE
+            "starting" -> if (OksanaVpnService.snapshot["networkRecovering"] == true) Tile.STATE_ACTIVE else Tile.STATE_UNAVAILABLE
+            "stopping" -> Tile.STATE_UNAVAILABLE
             else -> Tile.STATE_INACTIVE
         }
         tile.label = "Oksana VPN"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when (state) {
-                "starting" -> "Подключение…"
+                "starting" -> if (OksanaVpnService.snapshot["networkRecovering"] == true) "Переподключение…" else "Подключение…"
                 "stopping" -> "Отключение…"
                 "running" -> "Отключить"
                 else -> when (if (OksanaVpnService.hasPreparedQuickConnect()) "connect" else QuickActionsBridge.action()) {
@@ -143,7 +144,8 @@ class QuickActionsTile : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (OksanaVpnService.snapshot["state"] in listOf("starting", "stopping")) return
+        if (OksanaVpnService.snapshot["state"] in listOf("starting", "stopping") &&
+            OksanaVpnService.snapshot["networkRecovering"] != true) return
         if (isLocked) unlockAndRun { launchAction() } else launchAction()
     }
 
@@ -152,7 +154,8 @@ class QuickActionsTile : TileService() {
         // A live service can stop immediately, even when Flutter is no longer
         // loaded. The service marks this as deliberate so auto-recovery does
         // not undo the user's choice. Starting still uses the selected profile.
-        if (OksanaVpnService.snapshot["state"] == "running" &&
+        if ((OksanaVpnService.snapshot["state"] == "running" ||
+                OksanaVpnService.snapshot["networkRecovering"] == true) &&
             OksanaVpnService.stopFromQuickAction()) return
         if (OksanaVpnService.startFromQuickAction(this)) return
         val intent = QuickActionsBridge.activityIntent(this)

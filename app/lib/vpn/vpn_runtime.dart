@@ -16,6 +16,7 @@ class VpnRuntimeSnapshot {
     required this.phase,
     this.errorMessage,
     this.userInitiated = false,
+    this.networkRecovering = false,
     this.diagnostic,
     this.localProxyPorts = const [],
     this.quickConnectId,
@@ -24,6 +25,7 @@ class VpnRuntimeSnapshot {
   final VpnRuntimePhase phase;
   final String? errorMessage;
   final bool userInitiated;
+  final bool networkRecovering;
   final VpnDiagnostic? diagnostic;
   final List<int> localProxyPorts;
 

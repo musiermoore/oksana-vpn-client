@@ -9,6 +9,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
@@ -81,11 +85,13 @@ class OksanaVpnService : VpnService() {
             stage: String? = null,
             userInitiated: Boolean = false,
             quickConnectId: String? = null,
+            networkRecovering: Boolean = false,
         ) {
             snapshot = buildMap {
                 put("state", state)
                 if (state == "starting" || state == "running") quickConnectId?.let { put("quickConnectId", it) }
                 put("ports", ports)
+                if (networkRecovering) put("networkRecovering", true)
                 error?.let { put("error", it) }
                 stage?.let { put("stage", it) }
                 if (userInitiated) put("userInitiated", true)
@@ -203,6 +209,139 @@ class OksanaVpnService : VpnService() {
     private var waitingForProfile = false
     private var deliberateStop = false
     private var notificationProfile: Pair<String, Boolean>? = null
+    // Keep only the current explicit session request, never persist credentials.
+    private var sessionRequest: VpnRequest? = null
+    private var networkRecovery: NetworkRecovery<PhysicalNetwork>? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var recoveryInFlight = false
+    private var waitingForNetwork: Boolean? = null
+    private val networkCheck = Runnable { checkPhysicalNetwork() }
+
+    private data class PhysicalNetwork(
+        val network: Network,
+        val interfaceName: String?,
+        val addresses: List<String>,
+        val dnsServers: List<String>,
+        val routes: List<String>,
+    )
+
+    private fun physicalNetwork(): PhysicalNetwork? {
+        val manager = getSystemService(ConnectivityManager::class.java)
+        val network = XrayBridge.physicalNetwork(manager) ?: return null
+        val links = manager.getLinkProperties(network) ?: return null
+        return PhysicalNetwork(
+            network,
+            links.interfaceName,
+            links.linkAddresses.map { it.toString() }.sorted(),
+            links.dnsServers.mapNotNull { it.hostAddress }.sorted(),
+            links.routes.map { it.toString() }.sorted(),
+        )
+    }
+
+    private fun scheduleNetworkCheck(delay: Long = 750) {
+        if (sessionRequest == null || stopping || destroyed) return
+        main.removeCallbacks(networkCheck)
+        main.postDelayed(networkCheck, delay)
+    }
+
+    private fun observeNetworks(request: VpnRequest, initial: PhysicalNetwork?) {
+        sessionRequest = request
+        networkRecovery = NetworkRecovery(initial)
+        val manager = getSystemService(ConnectivityManager::class.java)
+        fun callback() = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = changed()
+            override fun onLost(network: Network) {
+                main.post {
+                    networkRecovery?.lost { it.network == network }
+                    scheduleNetworkCheck()
+                }
+            }
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = changed()
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = changed()
+            private fun changed() {
+                main.post { scheduleNetworkCheck() }
+            }
+        }
+
+        val physical = callback()
+        val defaults = callback()
+        val networkRequest = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        runCatching { manager.registerNetworkCallback(networkRequest, physical) }
+            .onSuccess { networkCallback = physical }
+        runCatching { manager.registerDefaultNetworkCallback(defaults) }
+            .onSuccess { defaultNetworkCallback = defaults }
+        scheduleNetworkCheck()
+    }
+
+    private fun stopObservingNetworks() {
+        sessionRequest = null
+        networkRecovery = null
+        main.removeCallbacks(networkCheck)
+        val manager = getSystemService(ConnectivityManager::class.java)
+        networkCallback?.let { runCatching { manager.unregisterNetworkCallback(it) } }
+        defaultNetworkCallback?.let { runCatching { manager.unregisterNetworkCallback(it) } }
+        networkCallback = null
+        defaultNetworkCallback = null
+        recoveryInFlight = false
+        waitingForNetwork = null
+    }
+
+    private fun showNetworkRecovery(request: VpnRequest, waiting: Boolean) {
+        if (waitingForNetwork == waiting) return
+        waitingForNetwork = waiting
+        notificationProfile = null
+        main.removeCallbacks(trafficUpdate)
+        publish("starting", quickConnectId = request.quickConnectId, networkRecovering = true)
+        val message = if (waiting) "Ожидание сети…" else "Переподключение VPN…"
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, buildNotification(request.profileName, request.tun, message))
+    }
+
+    private fun checkPhysicalNetwork() {
+        val request = sessionRequest ?: return
+        val state = networkRecovery ?: return
+        if (stopping || destroyed || recoveryInFlight || active !== this) return
+        val network = runCatching { physicalNetwork() }.getOrNull()
+        when (val decision = state.observe(network, SystemClock.elapsedRealtime())) {
+            NetworkRecovery.Decision.Stable -> {
+                if (networkCallback == null) {
+                    scheduleNetworkCheck(5000)
+                }
+            }
+            NetworkRecovery.Decision.WaitForNetwork -> {
+                showNetworkRecovery(request, waiting = true)
+                // Also poll gently if callbacks are missed by the OS.
+                scheduleNetworkCheck(5000)
+            }
+            is NetworkRecovery.Decision.RetryAfter -> scheduleNetworkCheck(decision.milliseconds)
+            NetworkRecovery.Decision.Restart -> {
+                val target = network ?: return
+                recoveryInFlight = true
+                showNetworkRecovery(request, waiting = false)
+                worker.execute { startSession(request, target) }
+            }
+        }
+    }
+
+    // v26.11.9 duplicates the Android TUN fd; stopXray closes its duplicate,
+    // not the service's descriptor. Keep the existing OS tunnel and app filter
+    // throughout recovery, including retry backoff.
+    private fun stopCoreForRecovery() {
+        if (coreRunning || XrayBridge.invoke("getXrayState").optBoolean("running")) {
+            XrayBridge.invoke("stopXray")
+        }
+        if (XrayBridge.invoke("getXrayState").optBoolean("running")) {
+            throw VpnFailure("xray_state")
+        }
+        coreRunning = false
+        if (dnsInstalled) LibXray.resetDNS()
+        dnsInstalled = false
+    }
+
     private var lastRx = TrafficStats.UNSUPPORTED.toLong()
     private var lastTx = TrafficStats.UNSUPPORTED.toLong()
     private var lastTrafficTime = 0L
@@ -313,11 +452,16 @@ class OksanaVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun startSession(request: VpnRequest) {
+    private fun startSession(request: VpnRequest, recoveryTarget: PhysicalNetwork? = null) {
         var error: String? = null
         var stage = "initialize"
+        val initialNetwork = recoveryTarget ?: runCatching { physicalNetwork() }.getOrNull()
         try {
             XrayBridge.initialize(this)
+            if (recoveryTarget != null) {
+                stage = "network_recovery"
+                stopCoreForRecovery()
+            }
             stage = "prepare_config"
             val config = JSONObject(request.config)
             stage = "geodata"
@@ -326,7 +470,7 @@ class OksanaVpnService : VpnService() {
             if (request.tun) {
                 stage = "dns"
                 val manager = getSystemService(ConnectivityManager::class.java)
-                val network = XrayBridge.physicalNetwork(manager)
+                val network = initialNetwork?.network ?: XrayBridge.physicalNetwork(manager)
                 val protector = DialerController { fd -> protect(fd.toInt()) }
                 if (!registeredDialer) {
                     LibXray.registerDialerController { fd ->
@@ -341,7 +485,7 @@ class OksanaVpnService : VpnService() {
                 stage = "app_rules"
                 if (request.processRules) installProcessRules(manager, config)
                 stage = "tun_interface"
-                val tunnel = createTunnel(request)
+                val tunnel = descriptor ?: createTunnel(request)
                 descriptor = tunnel
                 environment.put("xray.tun.fd", tunnel.fd.toString())
             }
@@ -362,9 +506,30 @@ class OksanaVpnService : VpnService() {
         } catch (_: LinkageError) {
             error = "xray_library"
         }
-        if (error != null) closeSession()
+        if (error != null) {
+            if (recoveryTarget == null) closeSession()
+            else runCatching { stopCoreForRecovery() }
+        }
         main.post {
             if (stopping || destroyed) return@post
+            if (recoveryTarget != null) {
+                recoveryInFlight = false
+                val recovery = networkRecovery ?: return@post
+                if (error != null) {
+                    recovery.failed(SystemClock.elapsedRealtime())
+                    scheduleNetworkCheck()
+                    return@post
+                }
+                val recovered = recovery.succeeded(recoveryTarget)
+                val currentNetwork = runCatching { physicalNetwork() }.getOrNull()
+                if (!recovered || currentNetwork != recoveryTarget) {
+                    recovery.observe(currentNetwork, SystemClock.elapsedRealtime())
+                    showNetworkRecovery(request, waiting = currentNetwork == null)
+                    scheduleNetworkCheck()
+                    return@post
+                }
+                waitingForNetwork = null
+            }
             if (error != null) {
                 finish(error, stage)
             } else {
@@ -374,6 +539,8 @@ class OksanaVpnService : VpnService() {
                 trafficUpdate.run()
                 startResult?.success(snapshot)
                 startResult = null
+                if (recoveryTarget == null) observeNetworks(request, initialNetwork)
+                else scheduleNetworkCheck()
             }
         }
     }
@@ -523,6 +690,7 @@ class OksanaVpnService : VpnService() {
             return
         }
         stopping = true
+        stopObservingNetworks()
         notificationProfile = null
         main.removeCallbacks(trafficUpdate)
         publish("stopping", userInitiated = deliberateStop)
@@ -546,6 +714,7 @@ class OksanaVpnService : VpnService() {
     }
 
     private fun finish(error: String?, stage: String? = null) {
+        stopObservingNetworks()
         notificationProfile = null
         main.removeCallbacks(trafficUpdate)
         val start = startResult
@@ -588,6 +757,7 @@ class OksanaVpnService : VpnService() {
 
     override fun onDestroy() {
         destroyed = true
+        stopObservingNetworks()
         waitingForProfile = false
         if (instance === this) instance = null
         notificationProfile = null

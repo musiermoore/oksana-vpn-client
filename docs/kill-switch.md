@@ -4,6 +4,8 @@ On Android, the app uses the operating system's Always-on VPN + Block connection
 
 When Android starts the service itself after reboot, upgrade, or process death without an in-memory profile, the service displays a foreground notification asking the user to open Oksana VPN and connect. It does not persist raw native profile credentials, select a different profile or falsely report that it has a tunnel. If lockdown is enabled, network access may remain blocked until the user reconnects or turns lockdown off in Android settings. Deliberate disconnect keeps the OS setting unchanged. Proxy-only mode cannot satisfy Always-on VPN; the app rejects that mode when the native service knows Always-on is enabled.
 
+During an Android physical-network handoff the client keeps the existing TUN interface and restarts its core; tunnel-selected traffic has no direct fallback while the descriptor remains valid. This is not system lockdown: explicitly bypassed apps and direct routes keep their configured policy, and service/process death is not a crash-safe barrier. For OS-enforced blocking enable both Android VPN settings explicitly.
+
 Windows and macOS: unavailable. The route-based native TUN implementations do not currently provide a crash-safe, fail-closed system enforcement mechanism. Reconnection is not lockdown. No firewall rules are installed or toggled by this feature.
 
 ## Device acceptance checklist (manual; use an isolated test device)

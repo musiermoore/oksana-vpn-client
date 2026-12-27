@@ -260,6 +260,7 @@ class AndroidVpnRuntime
           ? value['quickConnectId'] as String
           : null,
       userInitiated: value['userInitiated'] == true,
+      networkRecovering: value['networkRecovering'] == true,
       localProxyPorts:
           ports is List ? ports.whereType<int>().toList() : const [],
       diagnostic: phase == VpnRuntimePhase.error
